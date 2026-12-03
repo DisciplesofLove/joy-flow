@@ -580,7 +580,8 @@ fn long_waits_and_approvals_are_set_aside_and_carry_on() {
     let mut asked = Vec::new();
     for _ in 0..200 {
         asked = std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).collect();
-        if !asked.is_empty() && engine::parked().len() == 1 {
+        // The question is written a moment before the run is marked as waiting.
+        if !asked.is_empty() && engine::parked().len() == 1 && store::find_run(&id).map_or(false, |r| r["status"] == "waiting") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
