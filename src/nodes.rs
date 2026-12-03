@@ -1,0 +1,1604 @@
+//! The kinds of step, what settings each has (the editor draws its forms from this list),
+//! and what each does.
+use crate::engine::{self, Exec, Items, Ports};
+use crate::expr::{self, as_f64, text, truthy};
+use crate::store;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+pub struct Kind {
+    pub ty: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    pub about: &'static str,
+    pub trigger: bool,
+    pub inputs: &'static [&'static str],
+    pub outputs: &'static [&'static str],
+    pub params: Value,
+}
+
+const M: &[&str] = &["main"];
+const NONE: &[&str] = &[];
+
+fn k(ty: &'static str, label: &'static str, group: &'static str, about: &'static str, inputs: &'static [&'static str], outputs: &'static [&'static str], params: Value) -> Kind {
+    Kind { ty, label, group, about, trigger: inputs.is_empty(), inputs, outputs, params }
+}
+
+const OPS: [&str; 15] = ["is true", "equals", "does not equal", "contains", "does not contain", "starts with", "ends with", "is greater than", "is less than", "is at least", "is at most", "is empty", "is not empty", "is one of", "is false"];
+
+pub fn kinds() -> &'static Vec<Kind> {
+    static K: OnceLock<Vec<Kind>> = OnceLock::new();
+    K.get_or_init(|| {
+        let cond = |extra: Value| {
+            let mut p = vec![
+                json!({"name": "left", "label": "Value", "kind": "text", "default": "{{ $json.field }}", "help": "What to look at, usually a field of the item."}),
+                json!({"name": "op", "label": "Test", "kind": "choice", "options": OPS, "default": "equals"}),
+                json!({"name": "right", "label": "Compare with", "kind": "text", "default": ""}),
+            ];
+            p.extend(extra.as_array().cloned().unwrap_or_default());
+            Value::Array(p)
+        };
+        let at_once = json!({"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 4, "help": "How many items this step works on side by side."});
+        vec![
+            // ---- what starts a workflow ----
+            k("trigger.manual", "Run by hand", "Start", "Starts when you press Run.", NONE, M, json!([
+                {"name": "data", "label": "Starting data", "kind": "json", "default": {}, "help": "An object, or a list of objects, to start with."}])),
+            k("trigger.schedule", "On a schedule", "Start", "Starts by the clock: every so often, at a time of day, or by a cron line.", NONE, M, json!([
+                {"name": "mode", "label": "When", "kind": "choice", "options": ["every", "daily", "weekly", "cron"], "default": "every"},
+                {"name": "every", "label": "Every (number)", "kind": "number", "default": 15, "show": {"mode": "every"}},
+                {"name": "unit", "label": "Unit", "kind": "choice", "options": ["seconds", "minutes", "hours", "days"], "default": "minutes", "show": {"mode": "every"}},
+                {"name": "time", "label": "Time of day (HH:MM)", "kind": "text", "default": "09:00", "show": {"mode": ["daily", "weekly"]}},
+                {"name": "days", "label": "Days (mon,tue...)", "kind": "text", "default": "mon,tue,wed,thu,fri", "show": {"mode": "weekly"}},
+                {"name": "cron", "label": "Cron line", "kind": "text", "default": "0 9 * * mon-fri", "help": "minute hour day month weekday", "show": {"mode": "cron"}},
+                {"name": "catch_up", "label": "If the computer was off at that time, run once when it is back", "kind": "yes", "default": false}])),
+            k("trigger.form", "When a form is filled in", "Start", "Gives the workflow its own small web form on this computer; sending the form starts a run with the answers.", NONE, M, json!([
+                {"name": "path", "label": "Address ends with", "kind": "text", "default": "my-form", "help": "The form is at http://127.0.0.1:5670/form/ plus this."},
+                {"name": "title", "label": "Title", "kind": "text", "default": "Tell us"},
+                {"name": "intro", "label": "Words under the title", "kind": "text", "default": ""},
+                {"name": "fields", "label": "Questions (one per line: name: Label)", "kind": "long", "default": "name: Your name *\nemail: Email (email)\nmessage: Message (long)", "help": "Add * for a must-fill question. Kinds in brackets: (long) (email) (number) (date) (yes) or (pick: a, b, c)."},
+                {"name": "button", "label": "Button", "kind": "text", "default": "Send"},
+                {"name": "thanks", "label": "Words shown after sending", "kind": "text", "default": "Thank you. Your answers were sent."}])),
+            k("trigger.webhook", "When a web address is called", "Start", "Starts when something calls this workflow's address on this computer.", NONE, M, json!([
+                {"name": "path", "label": "Address ends with", "kind": "text", "default": "my-hook", "help": "The full address is http://127.0.0.1:5670/webhook/ plus this."},
+                {"name": "method", "label": "Method", "kind": "choice", "options": ["any", "GET", "POST", "PUT", "DELETE"], "default": "any"},
+                {"name": "respond", "label": "Answer", "kind": "choice", "options": ["when finished", "at once"], "default": "when finished", "help": "'when finished' answers with the last step's data, or with what an Answer step says."},
+                {"name": "secret", "label": "Required secret (optional)", "kind": "text", "default": "", "help": "If set, callers must send it as the X-Joy-Secret header or ?secret=."}])),
+            k("trigger.files", "When files change", "Start", "Starts when a file is added or changed in a folder.", NONE, M, json!([
+                {"name": "folder", "label": "Folder", "kind": "text", "default": "~/Documents"},
+                {"name": "pattern", "label": "Only names containing", "kind": "text", "default": ""},
+                {"name": "events", "label": "When a file is", "kind": "choice", "options": ["added or changed", "added", "changed", "removed"], "default": "added or changed"},
+                {"name": "every", "label": "Look every (seconds)", "kind": "number", "default": 10}])),
+            k("trigger.watch", "When something happens on this computer", "Start", "Starts when a USB drive is plugged in, Wi-Fi connects or drops, a notification appears, a program starts or stops, a file or a command's answer changes, or memory runs low.", NONE, M, json!([
+                {"name": "what", "label": "Start when", "kind": "choice", "options": crate::watch::WHAT, "default": crate::watch::WHAT[0]},
+                {"name": "only", "label": "Which way", "kind": "choice", "options": ["either", "plugged in / connected / started", "removed / dropped / stopped"], "default": "either", "show": {"what": [crate::watch::WHAT[0], crate::watch::WHAT[1], crate::watch::WHAT[3]]}},
+                {"name": "program", "label": "Program's name", "kind": "text", "default": "joycreate", "show": {"what": crate::watch::WHAT[3]}},
+                {"name": "path", "label": "File", "kind": "text", "default": "~/Documents/notes.txt", "show": {"what": crate::watch::WHAT[4]}},
+                {"name": "command", "label": "Command", "kind": "text", "default": "date +%H", "help": "A program and its arguments. It is run each time; a run starts when what it prints is different.", "show": {"what": crate::watch::WHAT[5]}},
+                {"name": "containing", "label": "Only when it contains (optional)", "kind": "text", "default": "", "show": {"what": [crate::watch::WHAT[2], crate::watch::WHAT[4], crate::watch::WHAT[5]]}},
+                {"name": "below_mb", "label": "Low means less than (MB free)", "kind": "number", "default": 500, "show": {"what": crate::watch::WHAT[6]}},
+                {"name": "every", "label": "Look every (seconds)", "kind": "number", "default": 5}])),
+            k("trigger.email", "When an email arrives", "Start", "Starts when new mail arrives in a folder, one item per message.", NONE, M, json!([
+                {"name": "credential", "label": "Email account", "kind": "credential", "only": ["email"], "default": ""},
+                {"name": "folder", "label": "Folder", "kind": "text", "default": "INBOX"},
+                {"name": "containing", "label": "Only when sender or subject contains (optional)", "kind": "text", "default": ""},
+                {"name": "every", "label": "Look every (minutes)", "kind": "number", "default": 5},
+                {"name": "most", "label": "Most messages at once", "kind": "number", "default": 20}])),
+            k("trigger.start", "When the computer starts", "Start", "Starts once each time Joy Flow starts (at sign-in).", NONE, M, json!([])),
+            k("trigger.error", "When a workflow fails", "Start", "Starts when another workflow ends with an error, with what went wrong.", NONE, M, json!([
+                {"name": "workflow", "label": "Only this workflow (name or id)", "kind": "text", "default": "", "help": "Empty = any workflow."}])),
+            k("trigger.flow", "When called by another workflow", "Start", "The start of a workflow used as a step inside others.", NONE, M, json!([])),
+            // ---- shaping data ----
+            k("data.set", "Set fields", "Data", "Adds or changes fields on each item.", M, M, json!([
+                {"name": "fields", "label": "Fields", "kind": "fields", "default": [{"name": "greeting", "value": "Hello {{ $json.name }}"}]},
+                {"name": "keep", "label": "Keep the other fields", "kind": "yes", "default": true},
+                {"name": "remove", "label": "Remove fields (comma separated)", "kind": "text", "default": ""}])),
+            k("data.items", "Make items", "Data", "Replaces the data with items you write, or with a list worked out by an expression.", M, M, json!([
+                {"name": "items", "label": "Items", "kind": "json", "default": [{"name": "one"}, {"name": "two"}], "help": "A list of objects, or {{ an expression that gives a list }}."}])),
+            k("data.filter", "Filter", "Data", "Keeps only the items that pass a test.", M, &["main", "rejected"], cond(json!([]))),
+            k("data.sort", "Sort", "Data", "Puts the items in order by a field.", M, M, json!([
+                {"name": "field", "label": "Field", "kind": "text", "default": "name"},
+                {"name": "order", "label": "Order", "kind": "choice", "options": ["smallest first", "largest first"], "default": "smallest first"}])),
+            k("data.limit", "Limit", "Data", "Keeps only the first (or last) few items.", M, M, json!([
+                {"name": "count", "label": "How many", "kind": "number", "default": 10},
+                {"name": "from", "label": "From", "kind": "choice", "options": ["the start", "the end"], "default": "the start"}])),
+            k("data.dedupe", "Remove duplicates", "Data", "Drops items that repeat (whole item, or the same value in one field).", M, M, json!([
+                {"name": "field", "label": "Field (empty = whole item)", "kind": "text", "default": ""}])),
+            k("data.split", "Split a list into items", "Data", "Turns a list inside each item into one item per entry.", M, M, json!([
+                {"name": "field", "label": "Field holding the list", "kind": "text", "default": "items"},
+                {"name": "keep", "label": "Carry the other fields along", "kind": "yes", "default": false}])),
+            k("data.aggregate", "Combine items into one", "Data", "Gathers all items into a single item holding a list.", M, M, json!([
+                {"name": "into", "label": "Name of the list", "kind": "text", "default": "items"},
+                {"name": "field", "label": "Gather only this field (empty = whole items)", "kind": "text", "default": ""}])),
+            k("data.summary", "Summarize", "Data", "Counts, adds up or averages a field, for all items or per group.", M, M, json!([
+                {"name": "field", "label": "Field", "kind": "text", "default": "amount"},
+                {"name": "how", "label": "Work out", "kind": "choice", "options": ["count", "sum", "average", "min", "max"], "default": "sum"},
+                {"name": "group", "label": "Per value of (optional)", "kind": "text", "default": ""}])),
+            k("data.json", "JSON", "Data", "Turns JSON text into data, or data into JSON text.", M, M, json!([
+                {"name": "how", "label": "Do", "kind": "choice", "options": ["text to data", "data to text"], "default": "text to data"},
+                {"name": "field", "label": "Field to read", "kind": "text", "default": "body"},
+                {"name": "into", "label": "Field to write", "kind": "text", "default": "data"}])),
+            k("data.csv", "CSV table", "Data", "Turns CSV text into items (one per row), or items into CSV text.", M, M, json!([
+                {"name": "how", "label": "Do", "kind": "choice", "options": ["text to items", "items to text"], "default": "text to items"},
+                {"name": "field", "label": "Field with the text / to write", "kind": "text", "default": "text"},
+                {"name": "separator", "label": "Separator", "kind": "text", "default": ","}])),
+            k("data.memory", "Remember", "Data", "Keeps a value between runs (a small notebook for the workflow).", M, M, json!([
+                {"name": "how", "label": "Do", "kind": "choice", "options": ["read", "write", "add one", "forget"], "default": "read"},
+                {"name": "key", "label": "Name", "kind": "text", "default": "last_seen"},
+                {"name": "value", "label": "Value to write", "kind": "text", "default": "", "show": {"how": "write"}},
+                {"name": "into", "label": "Field to put it in", "kind": "text", "default": "remembered"}])),
+            // ---- choosing a path ----
+            k("logic.if", "If", "Logic", "Sends each item one way when the test passes and another when it doesn't.", M, &["true", "false"], cond(json!([]))),
+            k("logic.switch", "Switch", "Logic", "Sends each item down the path whose value matches.", M, &["case1", "case2", "case3", "case4", "else"], json!([
+                {"name": "value", "label": "Value", "kind": "text", "default": "{{ $json.kind }}"},
+                {"name": "case1", "label": "Path 1 when it equals", "kind": "text", "default": ""},
+                {"name": "case2", "label": "Path 2 when it equals", "kind": "text", "default": ""},
+                {"name": "case3", "label": "Path 3 when it equals", "kind": "text", "default": ""},
+                {"name": "case4", "label": "Path 4 when it equals", "kind": "text", "default": ""}])),
+            k("logic.merge", "Merge", "Logic", "Brings two paths back together.", &["a", "b"], M, json!([
+                {"name": "how", "label": "How", "kind": "choice", "options": ["one after the other", "pair up by position", "pair up by a field", "wait, then pass A on"], "default": "one after the other"},
+                {"name": "field", "label": "Field to pair by", "kind": "text", "default": "id", "show": {"how": "pair up by a field"}}])),
+            k("logic.loop", "Loop", "Logic", "Works through the items a few at a time. Connect the last step of the loop back into this step.", M, &["loop", "done"], json!([
+                {"name": "size", "label": "Items per round", "kind": "number", "default": 1}])),
+            k("logic.wait", "Wait", "Logic", "Pauses before going on. Long waits are written down, so they carry on after a restart.", M, M, json!([
+                {"name": "seconds", "label": "How long", "kind": "number", "default": 5},
+                {"name": "unit", "label": "Unit", "kind": "choice", "options": ["seconds", "minutes", "hours", "days"], "default": "seconds"}])),
+            k("logic.approve", "Wait for approval", "Logic", "Stops and asks you. The run carries on down Approved or Declined when you answer in Joy Flow, even after a restart.", M, &["approved", "declined"], json!([
+                {"name": "title", "label": "Question", "kind": "text", "default": "Approve this?"},
+                {"name": "message", "label": "Details", "kind": "long", "default": "{{ $json }}"},
+                {"name": "ask", "label": "Ask through", "kind": "choice", "options": ["Joy Flow's Approvals page", "Joy Guard (the desktop asks; waits up to an hour)"], "default": "Joy Flow's Approvals page"},
+                {"name": "timeout_hours", "label": "Decline by itself after (hours, 0 = never)", "kind": "number", "default": 0}])),
+            k("code.js", "Code (JavaScript)", "Data", "Your own JavaScript on the items. It runs in a closed box: no files, no network, no programs.", M, M, json!([
+                {"name": "mode", "label": "Run", "kind": "choice", "options": ["once for all items", "once per item"], "default": "once for all items"},
+                {"name": "code", "label": "Code", "kind": "code", "default": "// items is the list of items. Return a list of objects.\nreturn items.map(item => ({ ...item, checked: true }));", "help": "Per item: use item (or $json) and return an object. Also there: $input.all(), $vars, $trigger, console.log."}])),
+            Kind { trigger: false, ..k("note", "Note", "Logic", "A note on the canvas. It does nothing.", NONE, NONE, json!([
+                {"name": "text", "label": "Note", "kind": "long", "default": "Write a note here."}])) },
+            k("logic.stop", "Stop with an error", "Logic", "Ends the run as failed, with your message.", M, NONE, json!([
+                {"name": "message", "label": "Message", "kind": "text", "default": "Something is wrong: {{ $json.reason }}"}])),
+            k("logic.noop", "Do nothing", "Logic", "Passes the items on unchanged. Handy as a meeting point.", M, M, json!([])),
+            k("flow.run", "Run another workflow", "Logic", "Uses another workflow as one step and continues with its result.", M, M, json!([
+                {"name": "workflow", "label": "Workflow (name or id)", "kind": "workflow", "default": ""},
+                {"name": "how", "label": "Run it", "kind": "choice", "options": ["once with all items", "once per item"], "default": "once with all items"}])),
+            k("flow.respond", "Answer / Return", "Logic", "Answers the web call that started this run, or sets what the workflow gives back.", M, M, json!([
+                {"name": "status", "label": "Status code", "kind": "number", "default": 200},
+                {"name": "body", "label": "Body", "kind": "json", "default": "{{ $json }}"},
+                {"name": "headers", "label": "Headers", "kind": "json", "default": {}}])),
+            // ---- doing things ----
+            k("http.request", "Web request", "Actions", "Calls a web address (an API or a page) and gives back the answer.", M, M, json!([
+                {"name": "method", "label": "Method", "kind": "choice", "options": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"], "default": "GET"},
+                {"name": "url", "label": "Address", "kind": "text", "default": "https://example.com/api"},
+                {"name": "query", "label": "Query fields", "kind": "json", "default": {}},
+                {"name": "headers", "label": "Headers", "kind": "json", "default": {}},
+                {"name": "body", "label": "Body", "kind": "json", "default": "", "help": "An object is sent as JSON; text is sent as it is."},
+                {"name": "credential", "label": "Connection", "kind": "credential", "default": "", "help": "A saved connection signs the request in. If it has a base address, the address above can be short, like /orders."},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 60},
+                {"name": "fail", "label": "Fail on an error status (400 and up)", "kind": "yes", "default": true},
+                {"name": "save_to", "label": "Save the answer to a file (optional)", "kind": "text", "default": ""},
+                at_once.clone()])),
+            k("file.read", "Read a file", "Files", "Reads a file's text (or its bytes as base64).", M, M, json!([
+                {"name": "path", "label": "File", "kind": "text", "default": "~/Documents/notes.txt"},
+                {"name": "as", "label": "Read as", "kind": "choice", "options": ["text", "json", "lines", "base64"], "default": "text"},
+                {"name": "into", "label": "Field to put it in", "kind": "text", "default": "text"}])),
+            k("file.write", "Write a file", "Files", "Writes text to a file (new, replace or add to the end).", M, M, json!([
+                {"name": "path", "label": "File", "kind": "text", "default": "~/Documents/out.txt"},
+                {"name": "content", "label": "Content", "kind": "long", "default": "{{ $json.text }}"},
+                {"name": "how", "label": "If it exists", "kind": "choice", "options": ["replace", "add to the end", "fail"], "default": "replace"},
+                {"name": "base64", "label": "Content is base64 (bytes)", "kind": "yes", "default": false}])),
+            k("file.list", "List a folder", "Files", "Gives one item per file in a folder.", M, M, json!([
+                {"name": "folder", "label": "Folder", "kind": "text", "default": "~/Documents"},
+                {"name": "pattern", "label": "Only names containing", "kind": "text", "default": ""},
+                {"name": "deep", "label": "Look inside folders too", "kind": "yes", "default": false}])),
+            k("file.manage", "Move, copy or delete", "Files", "Moves, copies or deletes a file, or makes a folder.", M, M, json!([
+                {"name": "how", "label": "Do", "kind": "choice", "options": ["move", "copy", "delete", "make folder"], "default": "copy"},
+                {"name": "path", "label": "File or folder", "kind": "text", "default": "{{ $json.path }}"},
+                {"name": "to", "label": "To", "kind": "text", "default": "", "show": {"how": ["move", "copy"]}}])),
+            k("sys.command", "Run a program", "System", "Runs a program on this computer and gives back what it printed.", M, M, json!([
+                {"name": "program", "label": "Program", "kind": "text", "default": "/bin/ls"},
+                {"name": "args", "label": "Arguments", "kind": "list", "default": [], "help": "One per line."},
+                {"name": "input", "label": "Text to feed it", "kind": "long", "default": ""},
+                {"name": "folder", "label": "Run in folder", "kind": "text", "default": ""},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 120},
+                {"name": "fail", "label": "Fail when the program reports an error", "kind": "yes", "default": true},
+                at_once.clone()])),
+            k("sys.notify", "Show a notification", "System", "Shows a notification on the desktop.", M, M, json!([
+                {"name": "title", "label": "Title", "kind": "text", "default": "Joy Flow"},
+                {"name": "body", "label": "Message", "kind": "text", "default": "{{ $json.message }}"}])),
+            k("sys.open", "Open in the Browser", "System", "Opens a web address (or a file) in the Browser.", M, M, json!([
+                {"name": "url", "label": "Address", "kind": "text", "default": "https://example.com"}])),
+            k("ai.ask", "Ask the local AI", "AI", "Asks the model running on this computer (Joy Engine). Nothing leaves the computer unless you point it elsewhere.", M, M, json!([
+                {"name": "prompt", "label": "Ask", "kind": "long", "default": "Summarize this in one sentence:\n{{ $json.text }}"},
+                {"name": "system", "label": "How it should behave", "kind": "long", "default": ""},
+                {"name": "json", "label": "Answer as data (JSON)", "kind": "yes", "default": false},
+                {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": "", "help": "Any OpenAI-style address works. A remote address sends your text off this computer."},
+                {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
+                {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 1024},
+                {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0.2},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600},
+                {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1}])),
+            k("ai.classify", "Sort text by meaning", "AI", "Reads each item's text and puts it in one of your categories (for example: complaint, question, order). Follow with a Switch on the category.", M, M, json!([
+                {"name": "text", "label": "Text to read", "kind": "long", "default": "{{ $json.text }}"},
+                {"name": "labels", "label": "Categories (comma separated)", "kind": "text", "default": "question, complaint, order, other"},
+                {"name": "hint", "label": "Extra guidance (optional)", "kind": "long", "default": ""},
+                {"name": "into", "label": "Field to put the result in (empty = category, confidence, reason on the item)", "kind": "text", "default": ""},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
+                {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
+                {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 400},
+                {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600},
+                {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1}])),
+            k("ai.extract", "Pull facts out of text", "AI", "Reads each item's text and fills the fields you list (names, dates, amounts...) as data.", M, M, json!([
+                {"name": "text", "label": "Text to read", "kind": "long", "default": "{{ $json.text }}"},
+                {"name": "fields", "label": "Fields to fill (one per line: name: what it is)", "kind": "long", "default": "name: the person's full name\nemail: their email address\namount: the amount of money as a number"},
+                {"name": "hint", "label": "Extra guidance (optional)", "kind": "long", "default": ""},
+                {"name": "into", "label": "Field to put the result in (empty = straight onto the item)", "kind": "text", "default": ""},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
+                {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
+                {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 400},
+                {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600},
+                {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1}])),
+            k("ai.agent", "AI agent", "AI", "A model that works on a task in rounds and picks tools itself: MCP tool servers, your other workflows, web pages, files in one folder.", M, M, json!([
+                {"name": "task", "label": "Task", "kind": "long", "default": "{{ $json.task }}"},
+                {"name": "system", "label": "How it should behave (optional)", "kind": "long", "default": ""},
+                {"name": "servers", "label": "Tool servers it may use (names from Connections, one per line)", "kind": "list", "default": []},
+                {"name": "workflows", "label": "Workflows it may run (names, one per line)", "kind": "list", "default": []},
+                {"name": "web", "label": "May read web pages", "kind": "yes", "default": false},
+                {"name": "folder", "label": "Folder it may read and write (empty = none)", "kind": "text", "default": ""},
+                {"name": "memory", "label": "Remember earlier tasks under this name (empty = no memory)", "kind": "text", "default": ""},
+                {"name": "max_rounds", "label": "Most rounds", "kind": "number", "default": 8},
+                {"name": "must_finish", "label": "Fail if it does not finish in that many rounds", "kind": "yes", "default": false},
+                {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
+                {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
+                {"name": "max_tokens", "label": "Longest answer per round (tokens)", "kind": "number", "default": 700},
+                {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0.2},
+                {"name": "timeout", "label": "Give up a round after (seconds)", "kind": "number", "default": 600}])),
+            k("rss.read", "Read a news feed", "Actions", "Gives one item per entry of an RSS or Atom feed.", M, M, json!([
+                {"name": "url", "label": "Feed address", "kind": "text", "default": "https://example.com/feed.xml"},
+                {"name": "only_new", "label": "Only entries not seen before", "kind": "yes", "default": true},
+                {"name": "most", "label": "Most entries", "kind": "number", "default": 20}])),
+            k("app.call", "Use an app", "Apps", "Ready-made actions for well-known services: chat, calendar, sheets, tasks, code hosting, smart home and more.", M, M, json!([
+                {"name": "app", "label": "App", "kind": "choice", "options": crate::apps::catalog().as_array().unwrap().iter().map(|a| a["app"].clone()).collect::<Vec<_>>(), "default": "Slack"},
+                {"name": "op", "label": "Action", "kind": "choice", "by": "app", "options_by": crate::apps::catalog().as_array().unwrap().iter().map(|a| (text(&a["app"]), json!(a["ops"].as_array().unwrap().iter().map(|o| o["op"].clone()).collect::<Vec<_>>()))).collect::<Map<String, Value>>(), "default": "Send a message"},
+                {"name": "credential", "label": "Connection", "kind": "credential", "default": "", "help_by": crate::apps::catalog().as_array().unwrap().iter().map(|a| (text(&a["app"]), json!(format!("Needs: {}", text(&a["connection"]))))).collect::<Map<String, Value>>()},
+                {"name": "values", "label": "Details", "kind": "fields", "default": [{"name": "channel", "value": "#general"}, {"name": "text", "value": "{{ $json.message }}"}],
+                 "defaults_by": crate::apps::catalog().as_array().unwrap().iter().flat_map(|a| a["ops"].as_array().unwrap().iter().map(move |o| (format!("{}/{}", text(&a["app"]), text(&o["op"])), json!(o["fields"].as_object().unwrap().iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>())))).collect::<Map<String, Value>>()},
+                {"name": "fail", "label": "Fail when the app refuses", "kind": "yes", "default": true}])),
+            k("email.send", "Send an email", "Apps", "Sends mail through your own mail account.", M, M, json!([
+                {"name": "credential", "label": "Email account", "kind": "credential", "only": ["email"], "default": ""},
+                {"name": "to", "label": "To (commas between several)", "kind": "text", "default": "{{ $json.email }}"},
+                {"name": "subject", "label": "Subject", "kind": "text", "default": "Hello"},
+                {"name": "body", "label": "Message", "kind": "long", "default": "{{ $json.message }}"},
+                {"name": "html", "label": "The message is HTML", "kind": "yes", "default": false}])),
+            k("email.read", "Read emails", "Apps", "Gives one item per message in a mail folder.", M, M, json!([
+                {"name": "credential", "label": "Email account", "kind": "credential", "only": ["email"], "default": ""},
+                {"name": "folder", "label": "Folder", "kind": "text", "default": "INBOX"},
+                {"name": "which", "label": "Which", "kind": "choice", "options": ["unread", "new since the last look"], "default": "unread"},
+                {"name": "mark", "label": "Mark them as read", "kind": "yes", "default": false, "show": {"which": "unread"}},
+                {"name": "most", "label": "Most messages", "kind": "number", "default": 10}])),
+            k("db.postgres", "Database (PostgreSQL)", "Apps", "Runs a query. Rows come back as items; changes come back as a count.", M, M, json!([
+                {"name": "credential", "label": "Database connection", "kind": "credential", "only": ["postgres"], "default": ""},
+                {"name": "query", "label": "Query", "kind": "long", "default": "select * from orders where id = $1"},
+                {"name": "values", "label": "Values for $1, $2... (a list)", "kind": "json", "default": ["{{ $json.id }}"], "help": "Values travel apart from the query, so odd characters in them can't change it."},
+                {"name": "how", "label": "Run", "kind": "choice", "options": ["once per item", "once"], "default": "once per item"}])),
+            k("s3.object", "Cloud storage (S3)", "Apps", "Uploads, downloads, lists or deletes files in S3-style storage.", M, M, json!([
+                {"name": "credential", "label": "Storage connection", "kind": "credential", "only": ["s3"], "default": ""},
+                {"name": "do", "label": "Do", "kind": "choice", "options": ["upload", "download", "list", "delete"], "default": "upload"},
+                {"name": "key", "label": "Name in the storage (for list: names starting with)", "kind": "text", "default": "{{ $json.name }}"},
+                {"name": "file", "label": "File on this computer (upload from / download to; empty = use the content)", "kind": "text", "default": "", "show": {"do": ["upload", "download"]}},
+                {"name": "content", "label": "Content to upload", "kind": "long", "default": "{{ $json.text }}", "show": {"do": "upload"}}])),
+            k("git.run", "Git", "Apps", "Works with a Git folder: see what changed, save, pull, push, copy from an address.", M, M, json!([
+                {"name": "folder", "label": "Folder", "kind": "text", "default": "~/Projects/my-repo"},
+                {"name": "do", "label": "Do", "kind": "choice", "options": ["what changed", "pull", "save everything (commit)", "push", "history", "copy from an address (clone)", "your own"], "default": "what changed"},
+                {"name": "message", "label": "Message for the save", "kind": "text", "default": "Saved by Joy Flow", "show": {"do": "save everything (commit)"}},
+                {"name": "url", "label": "Address to copy from", "kind": "text", "default": "", "show": {"do": "copy from an address (clone)"}},
+                {"name": "args", "label": "Git arguments (one per line)", "kind": "list", "default": [], "show": {"do": "your own"}}])),
+            k("browser.page", "Use a web page (Browser)", "Actions", "Opens pages in a real browser and works them like a person: click, type, wait, read, take a picture. For sites that need scripts or signing in.", M, M, json!([
+                {"name": "steps", "label": "What to do, one line each", "kind": "code", "default": "open https://example.com\nread h1 as heading\nread page as text", "help": "open ADDRESS · wait for THING · wait 2 · click THING · type WORDS into THING · press Enter · select CHOICE in THING · scroll down · read THING as name · read all THING as name · read table THING as name · read href of THING as name · read page · read links · run SCRIPT as name · screenshot ~/Pictures/page.png · pdf ~/Documents/page.pdf · back. A THING is a CSS selector (#id, .class) or \"the words on it\"."},
+                {"name": "profile", "label": "Keep sign-ins under this name (empty = a clean browser each time)", "kind": "text", "default": ""},
+                {"name": "into", "label": "Field to put what was read in (empty = straight onto the item)", "kind": "text", "default": ""},
+                {"name": "timeout", "label": "Longest wait for anything (seconds)", "kind": "number", "default": 30},
+                {"name": "program", "label": "Browser program (empty = find it)", "kind": "text", "default": ""}])),
+            k("plugin.run", "Plug-in step", "Actions", "A step made by someone else, added as a plug-in file. It runs in a closed box: it gets the items and can touch nothing else.", M, M, json!([
+                {"name": "plugin", "label": "Plug-in", "kind": "text", "default": "", "options_from": "plugins", "help": "Add plug-ins under Plug-ins in the editor, or with: joyflow plugin add FILE.wasm"},
+                {"name": "settings", "label": "Its settings", "kind": "json", "default": {}},
+                {"name": "timeout", "label": "Stop it after about (seconds of work)", "kind": "number", "default": 30}])),
+            k("remote.run", "Run on another computer", "Actions", "Sends the items to another computer that runs Joy Flow, has it run a workflow (or one step), and gives back what it answers.", M, M, json!([
+                {"name": "credential", "label": "The other computer", "kind": "credential", "only": ["joyflow"], "default": "", "help": "Save it under Connections: its address (like http://192.168.1.20:5670) and its sharing password."},
+                {"name": "do", "label": "Do", "kind": "choice", "options": ["run a workflow there", "run one step there"], "default": "run a workflow there"},
+                {"name": "workflow", "label": "Workflow on that computer (name)", "kind": "text", "default": "", "show": {"do": "run a workflow there"}},
+                {"name": "step", "label": "Step type (like file.read)", "kind": "text", "default": "sys.command", "show": {"do": "run one step there"}},
+                {"name": "params", "label": "The step's settings", "kind": "json", "default": {"program": "uptime"}, "show": {"do": "run one step there"}, "help": "These are sent as written; {{ }} in them is worked out on the other computer, against the items it is sent."},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 300}])),
+            k("web.read", "Read a web page", "Actions", "Gets a page and gives its title, readable text and links (no browser needed).", M, M, json!([
+                {"name": "url", "label": "Address", "kind": "text", "default": "{{ $json.url }}"},
+                {"name": "into", "label": "Field to put it in (empty = straight onto the item)", "kind": "text", "default": ""}])),
+            k("ai.atom", "Ask A.T.O.M", "AI", "Hands a task to A.T.O.M in JoyCreate (it plans and uses tools). JoyCreate must be open.", M, M, json!([
+                {"name": "request", "label": "Task", "kind": "long", "default": "{{ $json.task }}"},
+                {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 900}])),
+            k("mcp.call", "Use a tool (MCP)", "AI", "Calls a tool of any MCP tool server that runs as a program on this computer.", M, M, json!([
+                {"name": "server", "label": "Saved tool server", "kind": "credential", "only": ["mcp", "mcp-web"], "default": "", "help": "Save a server under Connections, or type a program below."},
+                {"name": "program", "label": "Or a program", "kind": "text", "default": ""},
+                {"name": "args", "label": "Its arguments", "kind": "list", "default": []},
+                {"name": "tool", "label": "Tool (empty = list the tools)", "kind": "text", "default": ""},
+                {"name": "arguments", "label": "Tool settings", "kind": "json", "default": {}},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 120}])),
+            k("craft.tool", "Craft Studio", "AI", "Makes or edits a document, slides, sheet, PDF, layout, drawing or photo with a Craft engine.", M, M, json!([
+                {"name": "studio", "label": "Studio", "kind": "choice", "options": ["wordcraft", "deckcraft", "gridcraft", "pdfcraft", "designcraft", "vectorcraft", "photocraft"], "default": "wordcraft"},
+                {"name": "folder", "label": "Folder it may read and write", "kind": "text", "default": "~/Craft"},
+                {"name": "tool", "label": "Tool (empty = list the tools)", "kind": "text", "default": ""},
+                {"name": "arguments", "label": "Tool settings", "kind": "json", "default": {}},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 300}])),
+        ]
+    })
+}
+
+pub fn kind(ty: &str) -> Option<&'static Kind> {
+    kinds().iter().find(|k| k.ty == ty)
+}
+
+/// The list the editor asks for.
+pub fn catalog() -> Value {
+    Value::Array(kinds().iter().map(|k| json!({"type": k.ty, "label": k.label, "group": k.group, "about": k.about, "trigger": k.trigger, "inputs": k.inputs, "outputs": k.outputs, "params": k.params})).collect())
+}
+
+pub struct Ctx<'a> {
+    pub exec: &'a mut Exec,
+    pub node: &'a Value,
+    pub inputs: &'a HashMap<String, Items>,
+}
+
+impl Ctx<'_> {
+    pub fn items(&self) -> &[Value] {
+        self.input("main")
+    }
+    pub fn input(&self, port: &str) -> &[Value] {
+        self.inputs.get(port).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+    /// The setting as typed, or its default.
+    pub fn raw(&self, name: &str) -> Value {
+        match &self.node["params"][name] {
+            Value::Null => kind(self.node["type"].as_str().unwrap_or("")).and_then(|k| k.params.as_array().and_then(|p| p.iter().find(|p| p["name"] == name)).map(|p| p["default"].clone())).unwrap_or(Value::Null),
+            v => v.clone(),
+        }
+    }
+    /// The setting with its `{{ }}` filled in for item `i`.
+    pub fn param(&self, name: &str, i: usize) -> Result<Value, String> {
+        engine::fill(self.exec, self.items(), i, &self.raw(name)).map_err(|e| format!("setting '{name}': {e}"))
+    }
+    pub fn text(&self, name: &str, i: usize) -> Result<String, String> {
+        Ok(text(&self.param(name, i)?))
+    }
+    pub fn num(&self, name: &str, i: usize) -> Result<f64, String> {
+        let v = self.param(name, i)?;
+        expr::to_number(&v).ok_or_else(|| format!("setting '{name}' must be a number, not {v}"))
+    }
+    pub fn flag(&self, name: &str, i: usize) -> Result<bool, String> {
+        Ok(truthy(&self.param(name, i)?))
+    }
+    /// A setting that holds data: an object or list as typed, JSON text, or an expression.
+    pub fn data(&self, name: &str, i: usize) -> Result<Value, String> {
+        let v = self.param(name, i)?;
+        Ok(match &v {
+            Value::String(s) if matches!(s.trim().chars().next(), Some('{') | Some('[')) => serde_json::from_str(s).unwrap_or(v),
+            _ => v,
+        })
+    }
+    /// A saved connection; its secret values are blanked from the run's history.
+    pub fn credential(&mut self, name: &str) -> Result<Option<crate::creds::Auth>, String> {
+        let which = text(&self.raw(name));
+        if which.trim().is_empty() {
+            return Ok(None);
+        }
+        let auth = crate::creds::auth(which.trim())?;
+        for v in &auth.secrets {
+            if !self.exec.secrets.contains(v) {
+                self.exec.secrets.push(v.clone());
+            }
+        }
+        Ok(Some(auth))
+    }
+}
+
+fn main(items: Items) -> Ports {
+    vec![("main".to_string(), items)]
+}
+
+pub fn path(p: &str) -> PathBuf {
+    let p = p.trim();
+    if let Some(rest) = p.strip_prefix("~") {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/terry".into());
+        return PathBuf::from(format!("{home}{rest}"));
+    }
+    PathBuf::from(p)
+}
+
+/// The tests of If and Filter.
+pub fn test(left: &Value, op: &str, right: &Value) -> Result<bool, String> {
+    let empty = |v: &Value| match v {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    };
+    let has = |a: &Value, b: &Value| match a {
+        Value::Array(x) => x.iter().any(|e| expr::loose_eq(e, b)),
+        Value::Object(o) => o.contains_key(&text(b)),
+        _ => text(a).to_lowercase().contains(&text(b).to_lowercase()),
+    };
+    let ord = |want: fn(std::cmp::Ordering) -> bool| expr::compare(left, right).map(want).unwrap_or(false);
+    Ok(match op {
+        "is true" => truthy(left) && !matches!(left, Value::String(s) if s == "false" || s == "0" || s == "no"),
+        "is false" => !test(left, "is true", right)?,
+        "equals" => expr::loose_eq(left, right),
+        "does not equal" => !expr::loose_eq(left, right),
+        "contains" => has(left, right),
+        "does not contain" => !has(left, right),
+        "starts with" => text(left).starts_with(&text(right)),
+        "ends with" => text(left).ends_with(&text(right)),
+        "is greater than" => ord(|o| o.is_gt()),
+        "is less than" => ord(|o| o.is_lt()),
+        "is at least" => ord(|o| o.is_ge()),
+        "is at most" => ord(|o| o.is_le()),
+        "is empty" => empty(left),
+        "is not empty" => !empty(left),
+        "is one of" => match right {
+            Value::Array(a) => a.iter().any(|e| expr::loose_eq(e, left)),
+            r => text(r).split(',').any(|p| p.trim() == text(left).trim()),
+        },
+        o => return Err(format!("there is no test '{o}'")),
+    })
+}
+
+/// What an approval step gives once it is answered (or its time ran out); None while it waits.
+pub fn approval_answer(id: &str, items: &[Value]) -> Option<Ports> {
+    let file = store::home().join("approvals").join(format!("{id}.json"));
+    let mut a = store::read_json(&file).unwrap_or_else(|| json!({"status": "declined", "note": "The question was removed."}));
+    if a["status"] == "waiting" {
+        if a["expires"].as_i64().map(|e| crate::clock::now_ms() >= e).unwrap_or(false) {
+            a["status"] = json!("declined");
+            a["note"] = json!("Nobody answered in time.");
+            a["decided"] = json!(crate::clock::iso(crate::clock::now_ms()));
+            store::write_json(&file, &a).ok();
+        } else {
+            return None;
+        }
+    }
+    let port = if a["status"] == "approved" { "approved" } else { "declined" };
+    let out = items.iter().map(|i| {
+        let mut i = as_object(i);
+        i["approval"] = json!({"answer": port, "note": a["note"], "decided": a["decided"]});
+        i
+    }).collect();
+    Some(vec![(port.to_string(), out)])
+}
+
+fn as_object(v: &Value) -> Value {
+    if v.is_object() {
+        v.clone()
+    } else {
+        json!({ "value": v })
+    }
+}
+
+fn to_items(v: Value) -> Items {
+    match v {
+        Value::Array(a) => a.into_iter().map(|e| as_object(&e)).collect(),
+        Value::Null => vec![],
+        o => vec![as_object(&o)],
+    }
+}
+
+pub fn run(c: &mut Ctx) -> Result<Ports, String> {
+    let ty = c.node["type"].as_str().unwrap_or("").to_string();
+    let n = c.items().len();
+    match ty.as_str() {
+        "trigger.manual" => {
+            // Data given at the start (a webhook body, a caller's items) wins over the sample.
+            let given = c.items().to_vec();
+            if c.exec.mode == "manual" && given.iter().all(|i| i.as_object().map(|o| o.is_empty()).unwrap_or(true)) {
+                let d = to_items(c.data("data", 0)?);
+                if !d.is_empty() {
+                    return Ok(main(d));
+                }
+            }
+            Ok(main(given))
+        }
+        t if t.starts_with("trigger.") => Ok(main(c.items().to_vec())),
+        "logic.noop" => Ok(main(c.items().to_vec())),
+        "data.set" => {
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let fields = c.param("fields", i)?;
+                let mut item = if c.flag("keep", i)? { as_object(&c.items()[i]) } else { json!({}) };
+                for f in fields.as_array().into_iter().flatten() {
+                    let name = text(&f["name"]);
+                    if !name.trim().is_empty() {
+                        expr::set_path(&mut item, name.trim(), f["value"].clone());
+                    }
+                }
+                for r in c.text("remove", i)?.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+                    expr::remove_path(&mut item, r);
+                }
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "data.items" => Ok(main(to_items(c.data("items", 0)?))),
+        "data.filter" | "logic.if" => {
+            let (mut yes, mut no) = (Vec::new(), Vec::new());
+            for i in 0..n {
+                let op = c.text("op", i)?;
+                if test(&c.param("left", i)?, &op, &c.param("right", i)?)? {
+                    yes.push(c.items()[i].clone());
+                } else {
+                    no.push(c.items()[i].clone());
+                }
+            }
+            Ok(if ty == "logic.if" { vec![("true".into(), yes), ("false".into(), no)] } else { vec![("main".into(), yes), ("rejected".into(), no)] })
+        }
+        "logic.switch" => {
+            let mut ports: Vec<(String, Items)> = ["case1", "case2", "case3", "case4", "else"].iter().map(|p| (p.to_string(), Vec::new())).collect();
+            for i in 0..n {
+                let v = c.param("value", i)?;
+                let mut at = 4;
+                for (j, case) in ["case1", "case2", "case3", "case4"].iter().enumerate() {
+                    let want = c.param(case, i)?;
+                    if !matches!(&want, Value::String(s) if s.is_empty()) && !want.is_null() && expr::loose_eq(&v, &want) {
+                        at = j;
+                        break;
+                    }
+                }
+                ports[at].1.push(c.items()[i].clone());
+            }
+            Ok(ports)
+        }
+        "data.sort" => {
+            let field = c.text("field", 0)?;
+            let down = c.text("order", 0)? == "largest first";
+            let mut items = c.items().to_vec();
+            items.sort_by(|a, b| {
+                let (x, y) = (expr::get_path(a, &field), expr::get_path(b, &field));
+                let o = match (&x, &y) {
+                    (Value::Number(_), Value::Number(_)) => expr::compare(&x, &y),
+                    _ => Some(text(&x).to_lowercase().cmp(&text(&y).to_lowercase())).filter(|_| expr::to_number(&x).is_none() || expr::to_number(&y).is_none() || x.is_null()).or_else(|| expr::compare(&x, &y)),
+                }
+                .unwrap_or(std::cmp::Ordering::Equal);
+                if down {
+                    o.reverse()
+                } else {
+                    o
+                }
+            });
+            Ok(main(items))
+        }
+        "data.limit" => {
+            let count = c.num("count", 0)?.max(0.0) as usize;
+            let items = c.items();
+            Ok(main(if c.text("from", 0)? == "the end" { items[n.saturating_sub(count)..].to_vec() } else { items[..count.min(n)].to_vec() }))
+        }
+        "data.dedupe" => {
+            let field = c.text("field", 0)?;
+            let mut seen = std::collections::HashSet::new();
+            Ok(main(c.items().iter().filter(|it| seen.insert(if field.is_empty() { it.to_string() } else { expr::get_path(it, &field).to_string() })).cloned().collect()))
+        }
+        "data.split" => {
+            let field = c.text("field", 0)?;
+            let keep = c.flag("keep", 0)?;
+            let mut out = Vec::new();
+            for it in c.items() {
+                let list = match expr::get_path(it, &field) {
+                    Value::Array(a) => a,
+                    Value::Null => vec![],
+                    o => vec![o],
+                };
+                for e in list {
+                    if keep {
+                        let mut base = it.clone();
+                        expr::set_path(&mut base, &field, e);
+                        out.push(base);
+                    } else {
+                        out.push(as_object(&e));
+                    }
+                }
+            }
+            Ok(main(out))
+        }
+        "data.aggregate" => {
+            let (into, field) = (c.text("into", 0)?, c.text("field", 0)?);
+            let list: Vec<Value> = c.items().iter().map(|it| if field.is_empty() { it.clone() } else { expr::get_path(it, &field) }).collect();
+            let mut item = json!({});
+            expr::set_path(&mut item, if into.is_empty() { "items" } else { &into }, Value::Array(list));
+            item["count"] = json!(n);
+            Ok(main(vec![item]))
+        }
+        "data.summary" => {
+            let (field, how, group) = (c.text("field", 0)?, c.text("how", 0)?, c.text("group", 0)?);
+            let mut groups: Vec<(Value, Vec<f64>, usize)> = Vec::new();
+            for it in c.items() {
+                let g = if group.is_empty() { Value::Null } else { expr::get_path(it, &group) };
+                let at = match groups.iter().position(|(k, _, _)| *k == g) {
+                    Some(i) => i,
+                    None => {
+                        groups.push((g, Vec::new(), 0));
+                        groups.len() - 1
+                    }
+                };
+                groups[at].2 += 1;
+                if let Some(v) = Some(expr::get_path(it, &field)).filter(|v| !v.is_null()).and_then(|v| expr::to_number(&v)) {
+                    groups[at].1.push(v);
+                }
+            }
+            Ok(main(
+                groups
+                    .into_iter()
+                    .map(|(g, v, count)| {
+                        let r = match how.as_str() {
+                            "count" => json!(count),
+                            "sum" => expr::num(v.iter().sum()),
+                            "average" if !v.is_empty() => expr::num(v.iter().sum::<f64>() / v.len() as f64),
+                            "min" => v.iter().copied().reduce(f64::min).map(expr::num).unwrap_or(Value::Null),
+                            "max" => v.iter().copied().reduce(f64::max).map(expr::num).unwrap_or(Value::Null),
+                            _ => Value::Null,
+                        };
+                        let mut item = json!({});
+                        if !group.is_empty() {
+                            expr::set_path(&mut item, &group, g);
+                        }
+                        item[how.as_str()] = r;
+                        item["count"] = json!(count);
+                        item
+                    })
+                    .collect(),
+            ))
+        }
+        "data.json" => {
+            let mut out = Vec::new();
+            for i in 0..n {
+                let (field, into) = (c.text("field", i)?, c.text("into", i)?);
+                let mut item = c.items()[i].clone();
+                let v = expr::get_path(&item, &field);
+                let new = if c.text("how", i)? == "text to data" { serde_json::from_str(&text(&v)).map_err(|e| format!("'{field}' is not valid JSON: {e}"))? } else { json!(serde_json::to_string_pretty(&v).unwrap_or_default()) };
+                expr::set_path(&mut item, &into, new);
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "data.csv" => {
+            let field = c.text("field", 0)?;
+            let sep = c.text("separator", 0)?.chars().next().unwrap_or(',');
+            if c.text("how", 0)? == "text to items" {
+                let mut out = Vec::new();
+                for it in c.items() {
+                    let rows = csv_rows(&text(&expr::get_path(it, &field)), sep);
+                    let Some(head) = rows.first() else { continue };
+                    for row in &rows[1..] {
+                        out.push(Value::Object(head.iter().enumerate().map(|(i, h)| (h.trim().to_string(), json!(row.get(i).cloned().unwrap_or_default()))).collect()));
+                    }
+                }
+                Ok(main(out))
+            } else {
+                let mut head: Vec<String> = Vec::new();
+                for it in c.items() {
+                    for key in it.as_object().into_iter().flat_map(|o| o.keys()) {
+                        if !head.contains(key) {
+                            head.push(key.clone());
+                        }
+                    }
+                }
+                let cell = |s: String| if s.contains(sep) || s.contains('"') || s.contains('\n') { format!("\"{}\"", s.replace('"', "\"\"")) } else { s };
+                let mut out = head.iter().map(|h| cell(h.clone())).collect::<Vec<_>>().join(&sep.to_string()) + "\n";
+                for it in c.items() {
+                    out += &(head.iter().map(|h| cell(text(&it[h.as_str()]))).collect::<Vec<_>>().join(&sep.to_string()) + "\n");
+                }
+                let mut item = json!({});
+                expr::set_path(&mut item, &field, json!(out));
+                item["rows"] = json!(n);
+                Ok(main(vec![item]))
+            }
+        }
+        "data.memory" => {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let mut out = Vec::new();
+            for i in 0..n {
+                let (how, key, into) = (c.text("how", i)?, c.text("key", i)?, c.text("into", i)?);
+                let scope = c.exec.wf["id"].as_str().unwrap_or("").to_string();
+                let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let file = store::home().join("memory.json");
+                let mut all = store::read_json(&file).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+                let cur = all[&scope][&key].clone();
+                let new = match how.as_str() {
+                    "write" => Some(c.param("value", i)?),
+                    "add one" => Some(expr::num(as_f64(&cur) + 1.0)),
+                    "forget" => Some(Value::Null),
+                    _ => None,
+                };
+                let value = match new {
+                    Some(v) => {
+                        if !all[&scope].is_object() {
+                            all[&scope] = json!({});
+                        }
+                        if how == "forget" {
+                            all[&scope].as_object_mut().unwrap().remove(&key);
+                        } else {
+                            all[&scope][&key] = v.clone();
+                        }
+                        store::write_json(&file, &all)?;
+                        v
+                    }
+                    None => cur,
+                };
+                let mut item = c.items()[i].clone();
+                expr::set_path(&mut item, &into, value);
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "logic.merge" => {
+            let (a, b) = (c.input("a").to_vec(), c.input("b").to_vec());
+            let join = |x: &Value, y: &Value| {
+                let mut m: Map<String, Value> = x.as_object().cloned().unwrap_or_default();
+                for (k, v) in y.as_object().into_iter().flatten() {
+                    m.insert(k.clone(), v.clone());
+                }
+                Value::Object(m)
+            };
+            Ok(main(match text(&c.raw("how")).as_str() {
+                "pair up by position" => a.iter().zip(b.iter()).map(|(x, y)| join(x, y)).collect(),
+                "pair up by a field" => {
+                    let f = text(&c.raw("field"));
+                    a.iter().filter_map(|x| b.iter().find(|y| !expr::get_path(x, &f).is_null() && expr::loose_eq(&expr::get_path(x, &f), &expr::get_path(y, &f))).map(|y| join(x, y))).collect()
+                }
+                "wait, then pass A on" => a,
+                _ => a.into_iter().chain(b).collect(),
+            }))
+        }
+        "logic.loop" => {
+            let id = c.node["id"].as_str().unwrap_or("").to_string();
+            let size = (c.num("size", 0)?.max(1.0)) as usize;
+            let mut st = c.exec.loops.remove(&id).unwrap_or(Value::Null);
+            if st.is_null() {
+                st = json!({"todo": c.items(), "done": []});
+            } else {
+                // Coming round again: these are the last round's results.
+                st["done"].as_array_mut().unwrap().extend(c.items().iter().cloned());
+            }
+            let todo = st["todo"].as_array().cloned().unwrap_or_default();
+            if todo.is_empty() {
+                return Ok(vec![("done".into(), st["done"].as_array().cloned().unwrap_or_default())]);
+            }
+            let take = size.min(todo.len());
+            st["todo"] = Value::Array(todo[take..].to_vec());
+            c.exec.loops.insert(id, st);
+            Ok(vec![("loop".into(), todo[..take].to_vec())])
+        }
+        "note" => Ok(vec![]),
+        "code.js" => {
+            let code = text(&c.raw("code"));
+            let trigger = c.exec.trigger_items.first().cloned().unwrap_or(Value::Null);
+            let vars = c.exec.vars.clone();
+            if text(&c.raw("mode")) == "once per item" {
+                let mut out = Vec::new();
+                for i in 0..n {
+                    if c.exec.stopped() {
+                        return Err("Stopped.".into());
+                    }
+                    let (r, log) = crate::code::run(&code, c.items(), Some(i), &vars, &trigger).map_err(|e| format!("item {}: {e}", i + 1))?;
+                    c.exec.log.extend(log);
+                    out.extend(to_items(r));
+                }
+                return Ok(main(out));
+            }
+            let (r, log) = crate::code::run(&code, c.items(), None, &vars, &trigger)?;
+            c.exec.log.extend(log);
+            Ok(main(to_items(r)))
+        }
+        "logic.approve" => {
+            let id = store::new_id("a");
+            let hours = c.num("timeout_hours", 0)?;
+            let now = crate::clock::now_ms();
+            let (title, message) = (c.text("title", 0)?, c.text("message", 0)?);
+            let ask = json!({"id": id, "run": c.exec.run_id, "workflow_id": c.exec.wf["id"], "workflow_name": c.exec.wf["name"], "step": c.node["name"], "title": title, "message": message,
+                "items": c.items().iter().take(5).collect::<Vec<_>>(), "count": n, "asked": crate::clock::iso(now), "status": "waiting", "expires": if hours > 0.0 { json!(now + (hours * 3_600_000.0) as i64) } else { Value::Null }});
+            let guard = ["/bin/joy-guard", "/usr/bin/joy-guard"].into_iter().find(|p| Path::new(p).exists());
+            if let (true, Some(guard)) = (text(&c.raw("ask")).starts_with("Joy Guard"), guard) {
+                // The desktop's own approvals queue asks, and keeps a signed receipt.
+                let wait = if hours > 0.0 { (hours * 3600.0).min(3600.0) } else { 3600.0 };
+                let args = ["ask", "--who", "Joy Flow", "--tool", "workflow", "--wait", &format!("{}", wait as u64), &title, &message].map(String::from);
+                let r = command(guard, &args, "", "", Duration::from_secs(wait as u64 + 30), &c.exec.stop);
+                let said = r.as_ref().map(|v| text(&v["stdout"])).unwrap_or_default();
+                let yes = said.trim() == "allowed";
+                let out: Items = c.items().iter().map(|it| {
+                    let mut it = as_object(it);
+                    it["approval"] = json!({"answer": if yes { "approved" } else { "declined" }, "note": said.trim(), "through": "Joy Guard"});
+                    it
+                }).collect();
+                return Ok(vec![(if yes { "approved" } else { "declined" }.to_string(), out)]);
+            }
+            let file = store::home().join("approvals").join(format!("{id}.json"));
+            store::write_json(&file, &ask)?;
+            notify(&title, &format!("{} (answer in Joy Flow, under Approvals)", message.chars().take(160).collect::<String>()));
+            if c.exec.depth == 0 && !c.exec.only && engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
+                c.exec.park = Some(json!({"kind": "approval", "id": id}));
+                return Ok(vec![]);
+            }
+            loop {
+                if c.exec.stopped() {
+                    return Err("Stopped.".into());
+                }
+                if let Some(p) = approval_answer(&id, c.items()) {
+                    return Ok(p);
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        "logic.wait" => {
+            let unit = match text(&c.raw("unit")).as_str() {
+                "minutes" => 60.0,
+                "hours" => 3600.0,
+                "days" => 86_400.0,
+                _ => 1.0,
+            };
+            let ms = (c.num("seconds", 0)?.max(0.0) * unit * 1000.0).min(366.0 * 86_400_000.0) as u64;
+            if ms >= 30_000 && c.exec.depth == 0 && !c.exec.only && engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
+                // Long waits are set aside on disk; the clock-work carries the run on when it is time.
+                c.exec.park = Some(json!({"kind": "wait", "until": crate::clock::now_ms() + ms as i64}));
+                return Ok(vec![]);
+            }
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                if c.exec.stopped() {
+                    return Err("Stopped.".into());
+                }
+                std::thread::sleep(Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())));
+            }
+            Ok(main(c.items().to_vec()))
+        }
+        "logic.stop" => Err(c.text("message", 0)?),
+        "flow.run" => {
+            let which = c.text("workflow", 0)?;
+            let wf = store::workflow(which.trim()).or_else(|| store::workflows().into_iter().find(|w| w["name"] == which.trim())).ok_or_else(|| format!("there is no workflow '{which}'"))?;
+            if c.exec.depth >= 8 {
+                return Err("workflows are calling each other too deep (8 levels)".into());
+            }
+            let batches: Vec<Items> = if c.text("how", 0)? == "once per item" { c.items().iter().map(|i| vec![i.clone()]).collect() } else { vec![c.items().to_vec()] };
+            let mut out = Vec::new();
+            for data in batches {
+                let trigger = wf["nodes"].as_array().into_iter().flatten().find(|x| x["type"] == "trigger.flow").and_then(|x| x["id"].as_str()).map(String::from);
+                let (record, result) = engine::run(engine::Start { workflow: wf.clone(), trigger, mode: "flow".into(), data, respond: None, depth: c.exec.depth + 1 , resume: None }, c.exec.run_id.clone(), c.exec.stop.clone());
+                let _ = record;
+                out.extend(result.map_err(|e| format!("in '{}': {e}", text(&wf["name"])))?);
+            }
+            Ok(main(out))
+        }
+        "flow.respond" => {
+            let body = c.data("body", 0)?;
+            let answer = json!({"status": c.num("status", 0)? as u16, "headers": c.data("headers", 0)?, "body": body});
+            if let Some(tx) = c.exec.respond.take() {
+                let _ = tx.send(answer);
+            }
+            c.exec.result = Some(to_items(body));
+            Ok(main(c.items().to_vec()))
+        }
+        "http.request" => http_request(c),
+        "file.read" => {
+            let mut out = Vec::new();
+            for i in 0..n {
+                crate::perms::file(c.exec, &c.text("path", i)?, false)?;
+                let p = path(&c.text("path", i)?);
+                let bytes = std::fs::read(&p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
+                let v = match c.text("as", i)?.as_str() {
+                    "base64" => json!(expr::b64(&bytes)),
+                    "json" => serde_json::from_slice(&bytes).map_err(|e| format!("{} is not valid JSON: {e}", p.display()))?,
+                    "lines" => json!(String::from_utf8_lossy(&bytes).lines().collect::<Vec<_>>()),
+                    _ => json!(String::from_utf8_lossy(&bytes)),
+                };
+                let mut item = c.items()[i].clone();
+                expr::set_path(&mut item, &c.text("into", i)?, v);
+                item["path"] = json!(p.to_string_lossy());
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "file.write" => {
+            let mut out = Vec::new();
+            for i in 0..n {
+                crate::perms::file(c.exec, &c.text("path", i)?, true)?;
+                let p = path(&c.text("path", i)?);
+                let content = c.text("content", i)?;
+                let bytes = if c.flag("base64", i)? { expr::unb64(&content).ok_or("the content is not base64")? } else { content.into_bytes() };
+                if let Some(d) = p.parent() {
+                    std::fs::create_dir_all(d).ok();
+                }
+                let fail = |e: std::io::Error| format!("can't write {}: {e}", p.display());
+                match c.text("how", i)?.as_str() {
+                    "add to the end" => std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&bytes)).map_err(fail)?,
+                    "fail" if p.exists() => return Err(format!("{} is already there", p.display())),
+                    _ => std::fs::write(&p, &bytes).map_err(fail)?,
+                }
+                let mut item = c.items()[i].clone();
+                item["path"] = json!(p.to_string_lossy());
+                item["bytes"] = json!(bytes.len());
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "file.list" => {
+            crate::perms::file(c.exec, &c.text("folder", 0)?, false)?;
+            let dir = path(&c.text("folder", 0)?);
+            let (pattern, deep) = (c.text("pattern", 0)?, c.flag("deep", 0)?);
+            let mut out = Vec::new();
+            list_folder(&dir, deep, 0, &mut out).map_err(|e| format!("can't list {}: {e}", dir.display()))?;
+            out.retain(|f| pattern.is_empty() || text(&f["name"]).contains(&pattern));
+            out.sort_by_key(|f| text(&f["path"]));
+            Ok(main(out))
+        }
+        "file.manage" => {
+            let mut out = Vec::new();
+            for i in 0..n {
+                let (how, p) = (c.text("how", i)?, path(&c.text("path", i)?));
+                crate::perms::file(c.exec, &c.text("path", i)?, how != "copy")?;
+                if matches!(how.as_str(), "move" | "copy") {
+                    crate::perms::file(c.exec, &c.text("to", i)?, true)?;
+                }
+                let to = path(&c.text("to", i)?);
+                let to = if to.is_dir() { to.join(p.file_name().unwrap_or_default()) } else { to };
+                let r = match how.as_str() {
+                    "make folder" => std::fs::create_dir_all(&p),
+                    "delete" if p.is_dir() => std::fs::remove_dir_all(&p),
+                    "delete" => std::fs::remove_file(&p),
+                    "move" => std::fs::rename(&p, &to).or_else(|_| std::fs::copy(&p, &to).and_then(|_| std::fs::remove_file(&p))),
+                    _ => std::fs::copy(&p, &to).map(|_| ()),
+                };
+                r.map_err(|e| format!("can't {how} {}: {e}", p.display()))?;
+                let mut item = c.items()[i].clone();
+                item["path"] = json!(if matches!(how.as_str(), "move" | "copy") { to.to_string_lossy() } else { p.to_string_lossy() });
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "sys.command" => {
+            let mut jobs = Vec::new();
+            for i in 0..n {
+                let args: Vec<String> = match c.param("args", i)? {
+                    Value::Array(a) => a.iter().map(text).collect(),
+                    Value::String(s) => s.lines().map(String::from).filter(|l| !l.is_empty()).collect(),
+                    _ => vec![],
+                };
+                crate::perms::program(c.exec, &c.text("program", i)?)?;
+                jobs.push((c.text("program", i)?, args, c.text("input", i)?, c.text("folder", i)?, c.num("timeout", i)?, c.flag("fail", i)?));
+            }
+            let stop = c.exec.stop.clone();
+            let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (program, args, input, folder, timeout, fail)| {
+                let r = command(program, args, input, folder, Duration::from_secs_f64(timeout.max(1.0)), &stop)?;
+                if *fail && r["code"] != 0 {
+                    return Err(format!("{program} reported an error (code {}): {}", r["code"], text(&r["stderr"]).trim().chars().take(400).collect::<String>()));
+                }
+                Ok(r)
+            })?;
+            Ok(main(done))
+        }
+        "sys.notify" => {
+            for i in 0..n {
+                notify(&c.text("title", i)?, &c.text("body", i)?);
+            }
+            Ok(main(c.items().to_vec()))
+        }
+        "sys.open" => {
+            for i in 0..n {
+                let url = c.text("url", i)?;
+                let opener = ["/bin/web", "/usr/bin/xdg-open", "/usr/bin/open"].into_iter().find(|p| Path::new(p).exists()).ok_or("there is no Browser on this computer")?;
+                Command::new(opener).arg(&url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("can't open the Browser: {e}"))?;
+            }
+            Ok(main(c.items().to_vec()))
+        }
+        "ai.ask" | "ai.classify" | "ai.extract" => crate::perms::ai(c.exec).and_then(|_| ai_ask(c)),
+        "ai.agent" => crate::perms::ai(c.exec).and_then(|_| crate::agent::run(c)),
+        "email.send" | "email.read" => crate::mail::run(c),
+        "db.postgres" => crate::pg::run(c),
+        "browser.page" => crate::browser::run(c),
+        "plugin.run" => crate::plugin::run(c),
+        "remote.run" => crate::peer::run(c),
+        t if t.starts_with("web.") || t.starts_with("rss.") || t.starts_with("s3.") || t.starts_with("app.") || t.starts_with("git.") => crate::apps::run(c),
+        "ai.atom" => {
+            let mut out = Vec::new();
+            for i in 0..n {
+                let answer = atom(&c.text("request", i)?, Duration::from_secs_f64(c.num("timeout", i)?.max(5.0)))?;
+                let mut item = c.items()[i].clone();
+                expr::set_path(&mut item, &c.text("into", i)?, json!(answer));
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        "mcp.call" | "craft.tool" => {
+            let mut out = Vec::new();
+            let saved = if ty == "mcp.call" { c.credential("server")? } else { None };
+            for i in 0..n {
+                let target = mcp_target(&ty, &c.node["params"], saved.as_ref(), &|name| c.text(name, i), &|name| c.param(name, i))?;
+                match &target {
+                    McpTarget::Program { program, .. } => crate::perms::program(c.exec, program)?,
+                    McpTarget::Web { url, .. } => crate::perms::net(c.exec, url)?,
+                }
+                let r = mcp(&target, &c.text("tool", i)?, &c.data("arguments", i)?, Duration::from_secs_f64(c.num("timeout", i)?.max(1.0)))?;
+                let mut item = as_object(&c.items()[i]);
+                for (key, v) in r.as_object().into_iter().flatten() {
+                    item[key.as_str()] = v.clone();
+                }
+                out.push(item);
+            }
+            Ok(main(out))
+        }
+        o => Err(format!("there is no step type '{o}'")),
+    }
+}
+
+fn list_folder(dir: &Path, deep: bool, depth: u32, out: &mut Vec<Value>) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let p = e.path();
+        let Ok(m) = e.metadata() else { continue };
+        let changed = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
+        out.push(json!({"name": e.file_name().to_string_lossy(), "path": p.to_string_lossy(), "folder": m.is_dir(), "size": m.len(), "changed": crate::clock::iso(changed), "changed_ms": changed}));
+        if deep && m.is_dir() && depth < 12 && out.len() < 50_000 {
+            list_folder(&p, deep, depth + 1, out).ok();
+        }
+    }
+    Ok(())
+}
+
+pub fn csv_rows(text: &str, sep: char) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let (mut row, mut cell, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    let mut ch = text.chars().peekable();
+    while let Some(c) = ch.next() {
+        if quoted {
+            if c == '"' && ch.peek() == Some(&'"') {
+                cell.push('"');
+                ch.next();
+            } else if c == '"' {
+                quoted = false;
+            } else {
+                cell.push(c);
+            }
+        } else if c == '"' {
+            quoted = true;
+            any = true;
+        } else if c == sep {
+            row.push(std::mem::take(&mut cell));
+            any = true;
+        } else if c == '\n' {
+            if any || !cell.is_empty() {
+                row.push(std::mem::take(&mut cell));
+                rows.push(std::mem::take(&mut row));
+            }
+            any = false;
+        } else if c != '\r' {
+            cell.push(c);
+        }
+    }
+    if any || !cell.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Runs a program to its end (or the time limit, or Stop) and collects what it printed.
+pub fn command(program: &str, args: &[String], input: &str, folder: &str, limit: Duration, stop: &std::sync::atomic::AtomicBool) -> Result<Value, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if !folder.trim().is_empty() {
+        cmd.current_dir(path(folder));
+    }
+    let t0 = Instant::now();
+    let mut child = cmd.spawn().map_err(|e| format!("can't start {program}: {e}"))?;
+    let feed = child.stdin.take().map(|mut w| {
+        let text = input.to_string();
+        std::thread::spawn(move || {
+            let _ = w.write_all(text.as_bytes());
+        })
+    });
+    let read = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let mut chunk = [0u8; 8192];
+            // Keep at most 4 MB of what it prints.
+            while let Ok(n) = r.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if b.len() < 4 << 20 {
+                    b.extend_from_slice(&chunk[..n]);
+                }
+            }
+            String::from_utf8_lossy(&b).to_string()
+        })
+    };
+    let out = read(Box::new(child.stdout.take().unwrap()));
+    let err = read(Box::new(child.stderr.take().unwrap()));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => return Err(format!("{program}: {e}")),
+        }
+        let late = t0.elapsed() > limit;
+        if late || stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(if late { format!("{program} took longer than {} seconds and was ended", limit.as_secs()) } else { "Stopped.".into() });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let Some(f) = feed {
+        let _ = f.join();
+    }
+    Ok(json!({"code": status.code().unwrap_or(-1), "stdout": out.join().unwrap_or_default(), "stderr": err.join().unwrap_or_default(), "ms": t0.elapsed().as_millis() as u64}))
+}
+
+/// A desktop notification: the Notification Center's line on Joy OS, notify-send elsewhere.
+pub fn notify(title: &str, body: &str) {
+    let clean = |s: &str| s.replace(['\t', '\n'], " ");
+    if Path::new("/tmp/topbar").is_dir() {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/topbar/events") {
+            let _ = writeln!(f, "apps\tinfo\t{}\t{}", clean(title), clean(body));
+            return;
+        }
+    }
+    let _ = Command::new("notify-send").arg(title).arg(body).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+pub fn tls() -> Result<std::sync::Arc<rustls::ClientConfig>, String> {
+    static T: OnceLock<Result<std::sync::Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let extra = std::env::var("JOY_ROOTS").unwrap_or_else(|_| "/etc/tls/roots.pem".into());
+        if let Ok(file) = std::fs::File::open(&extra) {
+            for cert in rustls_pemfile::certs(&mut BufReader::new(file)).flatten() {
+                let _ = roots.add(cert);
+            }
+        }
+        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().map_err(|e| e.to_string())?.with_root_certificates(roots).with_no_client_auth();
+        Ok(std::sync::Arc::new(config))
+    })
+    .clone()
+}
+
+/// A web client with the OS's certificates; the proxy from $HTTPS_PROXY for other computers.
+pub fn agent(url: &str, timeout: Duration) -> Result<ureq::Agent, String> {
+    let mut b = ureq::AgentBuilder::new().tls_config(tls()?).timeout_connect(Duration::from_secs(30).min(timeout)).timeout(timeout).redirects(8);
+    let local = ["://127.", "://localhost", "://[::1]", "://10.0.2.2"].iter().any(|l| url.contains(l));
+    if !local {
+        if let Some(proxy) = std::env::var("HTTPS_PROXY").ok().or_else(|| std::env::var("https_proxy").ok()).filter(|p| !p.is_empty()) {
+            b = b.proxy(ureq::Proxy::new(&proxy).map_err(|e| format!("proxy {proxy}: {e}"))?);
+        }
+    }
+    Ok(b.build())
+}
+
+pub fn sign(mut req: ureq::Request, cred: &Option<crate::creds::Auth>) -> ureq::Request {
+    if let Some(a) = cred {
+        for (k, v) in &a.headers {
+            req = req.set(k, v);
+        }
+        for (k, v) in &a.query {
+            req = req.query(k, v);
+        }
+    }
+    req
+}
+
+/// A short address like /orders goes under the connection's base address.
+fn full_url(url: &str, cred: &Option<crate::creds::Auth>) -> String {
+    let url = url.trim();
+    match cred {
+        Some(a) if !a.base_url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") => format!("{}/{}", a.base_url, url.trim_start_matches('/')).trim_end_matches('/').to_string(),
+        _ => url.to_string(),
+    }
+}
+
+fn http_request(c: &mut Ctx) -> Result<Ports, String> {
+    let cred = c.credential("credential")?;
+    let mut jobs = Vec::new();
+    for i in 0..c.items().len() {
+        crate::perms::net(c.exec, &full_url(&c.text("url", i)?, &cred))?;
+        if !c.text("save_to", i)?.trim().is_empty() {
+            crate::perms::file(c.exec, &c.text("save_to", i)?, true)?;
+        }
+        jobs.push((c.text("method", i)?, c.text("url", i)?, c.data("query", i)?, c.data("headers", i)?, c.data("body", i)?, c.num("timeout", i)?, c.flag("fail", i)?, c.text("save_to", i)?, c.items()[i].clone()));
+    }
+    let stop = c.exec.stop.clone();
+    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (method, url, query, headers, body, timeout, fail, save_to, _item)| {
+        let url = &full_url(url, &cred);
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err(format!("'{url}' is not a web address (it must start with http:// or https://, or use a connection that has a base address)"));
+        }
+        let mut req = agent(url, Duration::from_secs_f64(timeout.max(1.0)))?.request(method, url);
+        for (key, v) in query.as_object().into_iter().flatten() {
+            req = req.query(key, &text(v));
+        }
+        for (key, v) in headers.as_object().into_iter().flatten() {
+            req = req.set(key, &text(v));
+        }
+        req = sign(req, &cred);
+        let t0 = Instant::now();
+        let sent = match body {
+            Value::Null => req.call(),
+            Value::String(s) if s.is_empty() => req.call(),
+            Value::String(s) => req.send_string(s),
+            o => req.set("Content-Type", "application/json").send_string(&o.to_string()),
+        };
+        let resp = match sent {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                if *fail {
+                    let body: String = r.into_string().unwrap_or_default().chars().take(500).collect();
+                    return Err(format!("{url} answered {code}: {body}"));
+                }
+                r
+            }
+            Err(e) => return Err(format!("can't reach {url}: {e}")),
+        };
+        let status = resp.status();
+        let heads: Map<String, Value> = resp.headers_names().into_iter().map(|h| (h.clone(), json!(resp.header(&h).unwrap_or("")))).collect();
+        let kind = resp.content_type().to_string();
+        let mut bytes = Vec::new();
+        resp.into_reader().take(64 << 20).read_to_end(&mut bytes).map_err(|e| format!("{url}: the answer broke off: {e}"))?;
+        let mut item = json!({"status": status, "headers": heads, "ms": t0.elapsed().as_millis() as u64});
+        if !save_to.trim().is_empty() {
+            let p = path(save_to);
+            store::write_whole(&p, &bytes)?;
+            item["path"] = json!(p.to_string_lossy());
+            item["bytes"] = json!(bytes.len());
+        } else if kind.contains("json") || (bytes.first().map(|b| *b == b'{' || *b == b'[').unwrap_or(false) && serde_json::from_slice::<Value>(&bytes).is_ok()) {
+            item["body"] = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes)));
+        } else if std::str::from_utf8(&bytes).is_ok() {
+            item["body"] = json!(String::from_utf8_lossy(&bytes));
+        } else {
+            item["body_base64"] = json!(expr::b64(&bytes));
+        }
+        Ok(item)
+    })?;
+    Ok(main(done))
+}
+
+/// Where Joy Engine listens: the address in /etc/joy-engine, else this computer.
+pub fn engine_url() -> String {
+    if let Ok(u) = std::env::var("JOY_ENGINE_URL") {
+        return u.trim_end_matches('/').to_string();
+    }
+    let (mut addr, mut port) = ("127.0.0.1".to_string(), "33090".to_string());
+    for line in std::fs::read_to_string("/etc/joy-engine").unwrap_or_default().lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("address") {
+            let v = v.trim().trim_start_matches("http://").trim_end_matches('/');
+            match v.rsplit_once(':') {
+                Some((h, p)) => {
+                    addr = h.to_string();
+                    port = p.to_string();
+                }
+                None if !v.is_empty() => addr = v.to_string(),
+                None => {}
+            }
+        }
+    }
+    format!("http://{addr}:{port}")
+}
+
+/// One question to an OpenAI-style chat address. Returns (answer, model, tokens).
+#[derive(Default, Clone)]
+pub struct Chat {
+    /// Earlier turns of the talk (role and content), between the system line and the prompt.
+    pub history: Vec<Value>,
+    pub url: String,
+    pub model: String,
+    pub system: String,
+    pub prompt: String,
+    pub json: bool,
+    pub max_tokens: u64,
+    pub temperature: f64,
+    pub timeout: f64,
+}
+
+/// The chat address for a step: its own address, else the AI connection's, else Joy Engine.
+pub fn chat_url(typed: &str, cred: &Option<crate::creds::Auth>) -> String {
+    let from_cred = cred.as_ref().map(|a| text(&a.data["url"])).unwrap_or_default();
+    let url = if !typed.trim().is_empty() { typed.trim().to_string() } else if !from_cred.trim().is_empty() { from_cred.trim().to_string() } else { engine_url() };
+    let url = url.trim_end_matches('/').to_string();
+    if url.ends_with("/chat/completions") {
+        url
+    } else if url.ends_with("/v1") {
+        format!("{url}/chat/completions")
+    } else {
+        format!("{url}/v1/chat/completions")
+    }
+}
+
+pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Value), String> {
+    let mut messages = Vec::new();
+    if !q.system.trim().is_empty() || q.json {
+        messages.push(json!({"role": "system", "content": format!("{}{}", q.system, if q.json { "\nAnswer with valid JSON only, no other words." } else { "" }).trim()}));
+    }
+    messages.extend(q.history.iter().cloned());
+    messages.push(json!({"role": "user", "content": q.prompt}));
+    let mut body = json!({"messages": messages, "max_tokens": q.max_tokens, "temperature": q.temperature, "stream": false});
+    let model = if q.model.trim().is_empty() { cred.as_ref().map(|a| text(&a.data["model"])).unwrap_or_default() } else { q.model.clone() };
+    if !model.trim().is_empty() {
+        body["model"] = json!(model.trim());
+    }
+    if q.json {
+        body["response_format"] = json!({"type": "json_object"});
+    }
+    let url = &q.url;
+    let req = sign(agent(url, Duration::from_secs_f64(q.timeout.max(5.0)))?.post(url).set("Content-Type", "application/json"), cred);
+    let resp = match req.send_string(&body.to_string()) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(503, _)) => return Err("The AI model is still loading. Try again in a moment.".into()),
+        Err(ureq::Error::Status(code, r)) => return Err(format!("the AI answered {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>())),
+        Err(e) => return Err(format!("can't reach the AI at {url}: {e}. Is a model installed and Joy Engine running?")),
+    };
+    let v: Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("the AI's answer can't be read: {e}"))?;
+    let answer = text(&v["choices"][0]["message"]["content"]);
+    // Thinking models wrap their reasoning in <think> tags: leave it out.
+    let answer = match answer.rfind("</think>") {
+        Some(i) => answer[i + 8..].trim().to_string(),
+        None => answer.trim().to_string(),
+    };
+    Ok((answer, json!({"model": v["model"], "tokens": v["usage"]["total_tokens"]})))
+}
+
+/// The JSON inside an AI's answer (it may be wrapped in a code fence or in words).
+pub fn json_in(answer: &str) -> Result<Value, String> {
+    let t = answer.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    if let Ok(v) = serde_json::from_str(t) {
+        return Ok(v);
+    }
+    let (a, b) = (t.find(['{', '[']), t.rfind(['}', ']']));
+    if let (Some(a), Some(b)) = (a, b) {
+        if let Ok(v) = serde_json::from_str(&t[a..=b]) {
+            return Ok(v);
+        }
+    }
+    Err(format!("the AI did not answer with valid JSON: {}", answer.chars().take(200).collect::<String>()))
+}
+
+fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
+    let ty = c.node["type"].as_str().unwrap_or("").to_string();
+    let cred = c.credential("credential")?;
+    let mut jobs = Vec::new();
+    for i in 0..c.items().len() {
+        let url = chat_url(&c.text("url", i)?, &cred);
+        let (system, prompt, as_json) = match ty.as_str() {
+            "ai.classify" => {
+                let labels: Vec<String> = c.text("labels", i)?.split([',', '\n']).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                if labels.is_empty() {
+                    return Err("give at least one category".into());
+                }
+                (format!("You sort text into categories. The categories are: {}. Answer as JSON: {{\"category\": one of the categories exactly as written, \"confidence\": a number from 0 to 1, \"reason\": a few words}}. {}", labels.join(" | "), c.text("hint", i)?), c.text("text", i)?, true)
+            }
+            "ai.extract" => {
+                let fields = c.text("fields", i)?;
+                (format!("You pull facts out of text. Answer as one JSON object with exactly these fields (use null when the text does not say):\n{fields}\n{}", c.text("hint", i)?), c.text("text", i)?, true)
+            }
+            _ => (c.text("system", i)?, c.text("prompt", i)?, c.flag("json", i)?),
+        };
+        let q = Chat { history: Vec::new(), url, model: c.text("model", i)?, system, prompt, json: as_json, max_tokens: c.num("max_tokens", i)? as u64, temperature: c.num("temperature", i)?, timeout: c.num("timeout", i)? };
+        jobs.push((q, c.text("into", i)?, c.items()[i].clone()));
+    }
+    let stop = c.exec.stop.clone();
+    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (q, into, item)| {
+        let (answer, info) = chat(q, &cred)?;
+        let value = if q.json { json_in(&answer)? } else { json!(answer) };
+        let mut item = as_object(item);
+        if into.trim().is_empty() && value.is_object() {
+            for (k, v) in value.as_object().unwrap() {
+                item[k.as_str()] = v.clone();
+            }
+        } else {
+            expr::set_path(&mut item, if into.trim().is_empty() { "answer" } else { into }, value);
+        }
+        item["ai"] = info;
+        Ok(item)
+    })?;
+    if ty == "ai.classify" {
+        // One output per category would need changing outputs; the category is a field, and
+        // a Switch after this step sends each kind its own way.
+    }
+    Ok(main(done))
+}
+
+/// A.T.O.M's door in JoyCreate: one line in, one line back (as Joy Chat's @atom does).
+fn atom(request: &str, limit: Duration) -> Result<String, String> {
+    let closed = "A.T.O.M isn't running. Open JoyCreate, then run this again.";
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/terry".into());
+    let ep: Value = std::fs::read_to_string(format!("{home}/.local/share/joycreate-rust/cns/endpoint.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or(closed)?;
+    let port = ep["port"].as_u64().ok_or(closed)? as u16;
+    let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|_| closed)?;
+    tcp.set_read_timeout(Some(limit)).ok();
+    let line = json!({"token": ep["token"], "run": "outside", "tool": "ask_cns", "caller": "Joy Flow", "args": {"request": request}}).to_string() + "\n";
+    tcp.write_all(line.as_bytes()).map_err(|e| format!("can't reach A.T.O.M: {e}"))?;
+    let mut reply = String::new();
+    BufReader::new(tcp).read_line(&mut reply).map_err(|_| "A.T.O.M took too long to answer.")?;
+    let v: Value = serde_json::from_str(reply.trim()).map_err(|_| "A.T.O.M sent something Joy Flow can't read.")?;
+    if v["error"] == true {
+        return Err(format!("A.T.O.M: {}", text(&v["text"])));
+    }
+    Ok(text(&v["text"]))
+}
+
+/// Where an MCP tool server is: a program to start, or a web address.
+pub enum McpTarget {
+    Program { program: String, args: Vec<String>, env: Vec<(String, String)> },
+    Web { url: String, headers: Vec<(String, String)> },
+}
+
+fn lines(v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(a) => a.iter().map(text).collect(),
+        Value::String(s) => s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
+        _ => vec![],
+    }
+}
+
+/// The tool server a step (or the editor's tool finder) means.
+pub fn mcp_target(ty: &str, _params: &Value, saved: Option<&crate::creds::Auth>, txt: &dyn Fn(&str) -> Result<String, String>, val: &dyn Fn(&str) -> Result<Value, String>) -> Result<McpTarget, String> {
+    if ty == "craft.tool" {
+        let studio = txt("studio")?;
+        let folder = path(&txt("folder")?);
+        std::fs::create_dir_all(&folder).ok();
+        let f = folder.to_string_lossy().to_string();
+        let exe = [format!("/bin/{studio}-cli"), format!("{studio}-cli")].into_iter().find(|p| Path::new(p).exists()).unwrap_or(format!("{studio}-cli"));
+        // Gridcraft has no folder options (as JoyCreate knows).
+        let args = if studio == "gridcraft" { vec!["mcp".to_string()] } else { vec!["mcp".into(), "--automation-read-root".into(), f.clone(), "--automation-write-root".into(), f] };
+        return Ok(McpTarget::Program { program: exe, args, env: vec![] });
+    }
+    if let Some(a) = saved {
+        return match a.kind.as_str() {
+            "mcp-web" => Ok(McpTarget::Web { url: text(&a.data["url"]).trim().to_string(), headers: a.headers.clone() }),
+            "mcp" => Ok(McpTarget::Program { program: text(&a.data["program"]).trim().to_string(), args: lines(&a.data["args"]), env: lines(&a.data["env"]).iter().filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.to_string()))).collect() }),
+            k => Err(format!("that connection is a '{k}', not a tool server")),
+        };
+    }
+    let program = txt("program")?;
+    if program.trim().is_empty() {
+        return Err("pick a saved tool server, or type a program".into());
+    }
+    if program.trim().starts_with("http://") || program.trim().starts_with("https://") {
+        return Ok(McpTarget::Web { url: program.trim().to_string(), headers: vec![] });
+    }
+    Ok(McpTarget::Program { program: program.trim().to_string(), args: lines(&val("args")?), env: vec![] })
+}
+
+/// Reads the answer to request `id` out of a web MCP reply: plain JSON, or an event stream.
+fn mcp_web_answer(body: &str, id: u64) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        return match v {
+            Value::Array(a) => a.into_iter().find(|m| m["id"] == id),
+            m => Some(m).filter(|m| m["id"] == id),
+        };
+    }
+    body.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok()).find(|m| m["id"] == id)
+}
+
+/// Connects to an MCP tool server, calls one tool (or lists the tools) and leaves.
+pub fn mcp(target: &McpTarget, tool: &str, arguments: &Value, limit: Duration) -> Result<Value, String> {
+    let t0 = Instant::now();
+    let hello = json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "joyflow", "version": env!("CARGO_PKG_VERSION")}});
+    // `ask(id, method, params)`: id 0 = a notice with no answer.
+    let mut child = None;
+    let mut ask: Box<dyn FnMut(u64, &str, Value) -> Result<Value, String>> = match target {
+        McpTarget::Web { url, headers } => {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(format!("'{url}' is not a web address"));
+            }
+            let agent = agent(url, limit)?;
+            let mut session: Option<String> = None;
+            let (url, headers) = (url.clone(), headers.clone());
+            Box::new(move |id, method, params| {
+                let mut msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
+                if id != 0 {
+                    msg["id"] = json!(id);
+                }
+                let mut req = agent.post(&url).set("Content-Type", "application/json").set("Accept", "application/json, text/event-stream").set("MCP-Protocol-Version", "2025-03-26");
+                for (k, v) in &headers {
+                    req = req.set(k, v);
+                }
+                if let Some(s) = &session {
+                    req = req.set("Mcp-Session-Id", s);
+                }
+                let resp = match req.send_string(&msg.to_string()) {
+                    Ok(r) => r,
+                    Err(ureq::Error::Status(code, r)) => return Err(format!("the tool server answered {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>())),
+                    Err(e) => return Err(format!("can't reach the tool server at {url}: {e}")),
+                };
+                if let Some(s) = resp.header("Mcp-Session-Id") {
+                    session = Some(s.to_string());
+                }
+                if id == 0 {
+                    return Ok(Value::Null);
+                }
+                let mut body = String::new();
+                resp.into_reader().take(32 << 20).read_to_string(&mut body).map_err(|e| format!("the tool server's answer broke off: {e}"))?;
+                let v = mcp_web_answer(&body, id).ok_or("the tool server's answer can't be read")?;
+                if !v["error"].is_null() {
+                    return Err(format!("tool server: {}", text(&v["error"]["message"])));
+                }
+                Ok(v["result"].clone())
+            })
+        }
+        McpTarget::Program { program, args, env } => {
+            let mut c = Command::new(program).args(args).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("can't start {program}: {e}"))?;
+            let mut w = c.stdin.take().unwrap();
+            let out = c.stdout.take().unwrap();
+            child = Some(c);
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            let program = program.clone();
+            Box::new(move |id, method, params| {
+                if id == 0 {
+                    return writeln!(w, "{}", json!({"jsonrpc": "2.0", "method": method, "params": params})).and_then(|_| w.flush()).map(|_| Value::Null).map_err(|e| format!("{program} closed: {e}"));
+                }
+                writeln!(w, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).and_then(|_| w.flush()).map_err(|e| format!("{program} closed: {e}"))?;
+                loop {
+                    let late = || format!("{program} took longer than {} seconds", limit.as_secs());
+                    let left = limit.checked_sub(t0.elapsed()).ok_or_else(late)?;
+                    let line = rx.recv_timeout(left).map_err(|e| match e {
+                        std::sync::mpsc::RecvTimeoutError::Timeout => late(),
+                        _ => format!("{program} ended without answering"),
+                    })?;
+                    let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                    if v["id"] == id {
+                        if !v["error"].is_null() {
+                            return Err(format!("{program}: {}", text(&v["error"]["message"])));
+                        }
+                        return Ok(v["result"].clone());
+                    }
+                }
+            })
+        }
+    };
+    let result = (|| {
+        ask(1, "initialize", hello)?;
+        ask(0, "notifications/initialized", json!({}))?;
+        if tool.trim().is_empty() {
+            let r = ask(2, "tools/list", json!({}))?;
+            return Ok(json!({"tools": r["tools"].as_array().map(|t| t.iter().map(|t| json!({"name": t["name"], "about": t["description"], "settings": t["inputSchema"]["properties"], "required": t["inputSchema"]["required"]})).collect::<Vec<_>>())}));
+        }
+        let r = ask(2, "tools/call", json!({"name": tool.trim(), "arguments": if arguments.is_object() { arguments.clone() } else { json!({}) }}))?;
+        let said: Vec<String> = r["content"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str().map(String::from)).collect();
+        let said = said.join("\n");
+        if r["isError"] == true {
+            return Err(format!("{tool}: {said}"));
+        }
+        let mut o = json!({"text": said});
+        if let Ok(d) = serde_json::from_str::<Value>(&said) {
+            o["data"] = d;
+        }
+        if !r["structuredContent"].is_null() {
+            o["data"] = r["structuredContent"].clone();
+        }
+        Ok(o)
+    })();
+    drop(ask);
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    result
+}

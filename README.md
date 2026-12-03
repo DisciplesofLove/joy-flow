@@ -1,0 +1,194 @@
+# Joy Flow
+
+A workflow engine in one Rust program: triggers, steps, a visual editor, schedules, webhooks,
+saved sign-ins, a run history, AI steps, MCP in both directions, signed packages and
+WebAssembly plug-ins. It is the workflow engine of Joy OS, where it runs as an ordinary
+user-space program (`/bin/joyflow`), and it runs the same way on Linux.
+
+Our own design and code. n8n, Windmill and z8run were looked at as products only; no code was
+taken from any of them. Licence: Apache-2.0 (see `LICENSE`).
+
+## Build and run
+
+    cargo build --release                 # a normal build
+    cargo build --release --target x86_64-unknown-linux-musl   # the static one Joy OS carries (9.7 MB)
+
+    joyflow serve                 the engine + editor at http://127.0.0.1:5670/
+    joyflow run FILE|NAME|ID      run a workflow now and print its result (--steps, --data JSON)
+    joyflow list | runs | show RUN | import FILE | export NAME | on NAME | off NAME
+    joyflow steps                 the kinds of step
+    joyflow signin set NAME KIND field=value...
+    joyflow build 'WORDS'         a workflow from plain words
+    joyflow templates [ID]        ready-made workflows; with an id, saves one
+    joyflow pack NAME [FILE]      a workflow as a signed package
+    joyflow trust | plugin | share   signers this computer knows, plug-in steps, other computers
+    joyflow mcp                   Joy Flow as an MCP tool server (stdio)
+
+Settings from the environment: `JOYFLOW_PORT` (default 5670), `JOYFLOW_HOME` (default
+`~/.joy/flows`), `JOYFLOW_RUNS` (runs at once, default one per processor),
+`JOYFLOW_BROWSER` (the Chromium to drive), `JOYFLOW_UTC_OFFSET`.
+
+## The flow format
+
+A workflow is one JSON object. This one answers a web call with a greeting:
+
+```json
+{
+  "name": "Hello hook",
+  "active": false,
+  "nodes": [
+    { "id": "in",  "type": "trigger.webhook", "name": "Call",
+      "params": { "path": "hello", "method": "any", "respond": "when finished" },
+      "pos": [80, 120] },
+    { "id": "set", "type": "data.set", "name": "Greet",
+      "params": { "fields": [ { "name": "greeting", "value": "Hello {{ $json.name }}" } ], "keep": true },
+      "pos": [360, 120] }
+  ],
+  "edges": [
+    { "from": "in", "out": "main", "to": "set", "in": "main" }
+  ]
+}
+```
+
+Top level:
+
+| Field | Meaning |
+|---|---|
+| `name` | The workflow's name. |
+| `nodes` | The steps (below). |
+| `edges` | The connections (below). |
+| `active` | `true` = switched on: its schedules, webhooks, forms and watchers are live. New and imported workflows start `false`. |
+| `about` | A sentence about it (optional). |
+| `settings` | Optional. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai}`. Switched on, every step is held to the list. |
+| `id`, `created`, `updated` | Given by Joy Flow when it is saved. |
+
+A node:
+
+| Field | Meaning |
+|---|---|
+| `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 60 with their settings. |
+| `name` | The label on the canvas. |
+| `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
+| `pos` | `[x, y]` on the canvas. |
+| `on_error` | `"stop"` (default: the run fails), `"continue"` (an item `{error, input}` goes on out of `main`) or `"branch"` (it goes out of the `error` output). |
+| `retry` | `{ "times": N, "wait_ms": MS }`, optional (up to 10 tries). |
+| `disabled` | `true` = skipped; items pass through. |
+| `pinned` | A list of items that stands in for the step's result in runs by hand (optional). |
+
+An edge is `{ "from": NODE, "out": OUTPUT, "to": NODE, "in": INPUT }`. Most steps have one
+output, `main`. If has `true` and `false`; Switch has `case1` to `case4` and `else`; Filter has `main` and
+`rejected`; Wait for approval has `approved` and `declined`; Loop has `loop` and `done`; a
+step with `on_error: "branch"` also has `error`. Inputs are `main`, and Merge has `a` and `b`. An edge may go backwards
+(that is how Loop works).
+
+Data moves as items: a list of JSON objects. A step gets the items of the step before it and
+gives items on. An output with no items starts nothing.
+
+Kinds of step, by `type` prefix: `trigger.*` (manual, schedule, form, webhook, files, watch,
+email, start, error, flow), `data.*`, `logic.*`, `code.js`, `flow.*`, `http.request`,
+`file.*`, `sys.*`, `ai.*` (ask, classify, extract, agent, atom), `mcp.call`, `app.call`,
+`email.*`, `db.postgres`, `s3.object`, `git.run`, `browser.page`, `web.read`, `rss.read`,
+`plugin.run`, `remote.run`, `craft.tool`, `note`.
+
+### Expressions
+
+Inside `{{ }}`: `$json` (the current item), `$index`, `$items`, `$node["id"]` or `$("id")`
+(another step's result), `$vars` (saved variables), `$env`, `$now`, `$run`, `$workflow`,
+`$trigger`; `+ - * / %`, comparisons, `&& || ?? ?:`; text and list methods
+(`.upper()`, `.split(",")`, `.length` and so on).
+
+### Other files Joy Flow reads on import
+
+`POST /api/workflows` and `joyflow import` also take a signed package (made by
+`joyflow pack`; a changed package is refused and the signer is shown) and a file exported
+from n8n (about 40 node types are translated; what has no match becomes a pass-through step
+with a note saying what it was).
+
+## The API on port 5670
+
+`joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
+
+- The `Host` must be this computer; calls from pages of other origins are refused.
+- Every call that changes something (POST, PUT, DELETE under `/api/`) needs the header
+  `X-Joy-Flow: 1`. A web page from elsewhere can't send it.
+- Errors come back as `{"error": "..."}` with 400, 403 or 404.
+
+```
+curl http://127.0.0.1:5670/api/status
+curl -H 'X-Joy-Flow: 1' -d @hello.json http://127.0.0.1:5670/api/workflows
+curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/api/workflows/ID/run?wait=1'
+```
+
+| Call | What it does |
+|---|---|
+| `GET /` | The editor. |
+| `GET /api/status` | Name, version, home folder, runs going, approvals waiting. |
+| `GET /api/node-types` | Every kind of step with its settings, defaults and outputs. |
+| `GET /api/workflows` | The saved workflows (id, name, active, steps, triggers). |
+| `POST /api/workflows` | Save a new one (plain, signed package or n8n export). Gets its own id, starts switched off. `?import` holds it to what its steps need. |
+| `GET /api/workflows/ID` | One workflow. |
+| `PUT /api/workflows/ID` | Save changes (the version before is kept in its history). |
+| `DELETE /api/workflows/ID` | Delete it. |
+| `POST /api/workflows/ID/active` | `{"active": true}` switches it on or off. |
+| `POST /api/workflows/ID/run` | Run it. Body: `{"data": item or [items], "trigger": node id, "workflow": {...}}`, all optional. Answers 202 `{"run": id}`; with `?wait=1` it waits and answers the whole run record. |
+| `POST /api/workflows/ID/step` | Run one step alone: `{"node": id, "items": [...]}`. |
+| `GET /api/workflows/ID/history`, `.../history/V`, `POST .../history/V/restore` | The last 50 saved versions; bring one back. |
+| `GET /api/workflows/ID/package` | The workflow as a signed package. |
+| `GET /api/runs?workflow=ID&limit=N` | The run history. |
+| `GET /api/runs/RUN` | One run: status, times, and each step's items. |
+| `POST /api/runs/RUN/stop`, `/again`, `/explain` | Stop it, run again from the failed step, have the AI explain the failure. |
+| `DELETE /api/runs/RUN` | Remove it from the history. |
+| `GET /api/approvals`, `POST /api/approvals/ID` | Questions from "Wait for approval"; answer with `{"approve": true, "note": "..."}`. |
+| `GET /api/credentials`, `POST /api/credentials`, `POST /api/credentials/NAME/test`, `DELETE /api/credentials/NAME` | Saved sign-ins (connections). Secrets are sealed on disk and never sent back. |
+| `GET /api/variables`, `PUT /api/variables` | The `$vars` object. |
+| `POST /api/build` | `{"text": "plain words", "current": workflow?, "ai": connection?}` gives a workflow for the canvas (not saved). |
+| `GET /api/templates`, `POST /api/templates/ID/use` | Ready-made workflows. |
+| `POST /api/needs` | What a workflow's steps would touch (folders, programs, hosts, AI). |
+| `GET /api/trust`, `POST /api/trust` | This computer's signing name and key, and the signers it knows. |
+| `GET /api/plugins`, `POST /api/plugins`, `DELETE /api/plugins/NAME` | WebAssembly plug-in steps. |
+| `GET /api/share`, `PUT /api/share` | Sharing with other computers. |
+| `POST /api/mcp/tools`, `POST /api/try` | Used by the editor: a tool server's tools; try an expression. |
+
+Not under `/api/`, and without the header:
+
+| Address | What it does |
+|---|---|
+| `ANY /webhook/PATH` | Starts the switched-on workflow whose "When a web address is called" step has that path. The call's body, query and headers arrive as the item. Answers when the run finishes (or at once, if the step says so) with what "Answer / Return" set. A step may ask for a secret. |
+| `ANY /webhook-test/PATH` | The same for a workflow that is not switched on, for trying it out. |
+| `GET /form/PATH`, `POST /form/PATH` | The web form of "When a form is filled in". |
+| `/api/peer/hello`, `/run`, `/step` | Only when sharing is on (`joyflow share on`): another computer's "Run on another computer" step, with `Authorization: Bearer` and the sharing password. With sharing on Joy Flow listens on the network, but outsiders get these three addresses and nothing else. |
+
+`joyflow mcp` offers the same things to an assistant as MCP tools: list_workflows,
+run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs,
+get_run.
+
+## How it is built
+
+- `engine.rs`: a queue of (step, input items). Steps with two inputs wait for both.
+  Limits: steps per run, seconds per run, depth of workflows calling workflows. Each run on
+  its own thread, up to one per processor at once; Web request, Run a program and Ask the
+  local AI work on several items side by side.
+- `expr.rs`: the `{{ }}` language. `nodes.rs`: the steps. `sched.rs`: schedules (every-N,
+  daily, weekly, cron, catch-up), folder and computer watching, mail, and the runs set aside
+  for long waits and approvals; one tick a second.
+- `store.rs`: plain files under `~/.joy/flows` (workflows/, runs/, history/, parked/,
+  credentials.json sealed with ChaCha20-Poly1305, secret.key, variables.json). Writes are
+  write-then-rename.
+- `http.rs`: the API and `ui.html`, the editor (plain HTML + JS, no build step).
+- `creds.rs`: connections: bearer key, user + password, custom header, key in the address,
+  `api`, `oauth2`, `ai` (any OpenAI-style chat address), `mcp`, `mcp-web`.
+- `build.rs`: workflows from plain words. `agent.rs`: the AI agent step. `code.rs`: the
+  JavaScript step (Boa, closed box). `plugin.rs`: plug-ins (wasmi, no imports, metered);
+  `plugin-example/` is a whole one. `pack.rs`: signed packages (Ed25519). `peer.rs`: other
+  computers. `perms.rs`: what a workflow may touch. `browser.rs`: drives Chromium over
+  DevTools. `watch.rs`, `mail.rs`, `pg.rs`, `apps.rs`, `n8n.rs`, `templates.rs`,
+  `mcpserver.rs`.
+
+## Tests
+
+`cargo test` (54 tests). The Browser step runs against a real Chromium when one is found,
+and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
+checked against AWS's published example, which is why AWS's documented example key
+(`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
+Not tested against the real services: the 20 apps, a real mail provider, a real S3 store.

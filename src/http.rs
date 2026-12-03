@@ -1,0 +1,630 @@
+//! The local web service: the editor, its API, and the webhook addresses.
+//!
+//! It listens on this computer only (127.0.0.1) unless started with --open. The API refuses
+//! calls made by other web pages: the Host must be this computer, a foreign Origin is turned
+//! away, and anything that changes data needs the X-Joy-Flow header, which a page from
+//! elsewhere can't send. Webhook addresses are the only part meant for others to call.
+use crate::engine::{self, Start};
+use crate::expr::text;
+use crate::{creds, nodes, sched, store};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+pub struct Req {
+    pub method: String,
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() && s.is_char_boundary(i + 1) && s.is_char_boundary(i + 3) => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                Ok(v) => {
+                    out.push(v);
+                    i += 2;
+                }
+                Err(_) => out.push(b'%'),
+            },
+            b'+' => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn read_request(stream: &TcpStream) -> Option<Req> {
+    let mut r = BufReader::new(stream);
+    let mut line = String::new();
+    r.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let (method, target) = (parts.next()?.to_string(), parts.next()?.to_string());
+    let mut headers = HashMap::new();
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).ok()? == 0 || h.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+        if headers.len() > 200 {
+            return None;
+        }
+    }
+    let len: usize = headers.get("content-length").and_then(|l| l.parse().ok()).unwrap_or(0);
+    if len > 32 << 20 {
+        return None;
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body).ok()?;
+    let (path, q) = target.split_once('?').unwrap_or((&target, ""));
+    let query = q.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).map(|(k, v)| (url_decode(k), url_decode(v))).collect();
+    Some(Req { method, path: url_decode(path), query, headers, body })
+}
+
+fn send(mut stream: &TcpStream, status: u16, kind: &str, extra: &[(String, String)], body: &[u8]) {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Status",
+    };
+    let mut head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n", body.len());
+    for (k, v) in extra {
+        if !k.contains(['\r', '\n', ':']) && !v.contains(['\r', '\n']) {
+            head += &format!("{k}: {v}\r\n");
+        }
+    }
+    head += "\r\n";
+    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body)).and_then(|_| stream.flush());
+}
+
+fn reply(stream: &TcpStream, status: u16, v: &Value) {
+    send(stream, status, "application/json", &[], v.to_string().as_bytes());
+}
+
+fn fail(stream: &TcpStream, status: u16, why: &str) {
+    reply(stream, status, &json!({ "error": why }));
+}
+
+const UI: &str = include_str!("ui.html");
+
+pub fn serve(port: u16, open: bool) -> Result<(), String> {
+    // Sharing with other computers needs the network; they are then answered at /api/peer/ only.
+    let shared = crate::peer::settings()["on"] == true;
+    let addr = if open || shared { "0.0.0.0" } else { "127.0.0.1" };
+    let listener = TcpListener::bind((addr, port)).map_err(|e| format!("can't listen on {addr}:{port}: {e} (is Joy Flow already running?)"))?;
+    let stale = store::close_stale_runs();
+    engine::SERVING.store(true, Ordering::Relaxed);
+    eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time)") } else { String::new() });
+    std::thread::Builder::new().name("clock".into()).spawn(|| sched::run_forever()).map_err(|e| e.to_string())?;
+    for stream in listener.incoming().flatten() {
+        let _ = std::thread::Builder::new().name("web".into()).stack_size(1 << 20).spawn(move || {
+            stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+            stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
+            if let Some(req) = read_request(&stream) {
+                handle(&stream, req, port, open);
+            }
+        });
+    }
+    Ok(())
+}
+
+fn body_json(req: &Req) -> Result<Value, String> {
+    if req.body.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(&req.body).map_err(|e| format!("the data sent is not valid JSON: {e}"))
+}
+
+fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
+    let path = req.path.clone();
+    if let Some(what) = path.strip_prefix("/api/peer/") {
+        let body = body_json(&req).unwrap_or(Value::Null);
+        return match crate::peer::serve(&req.method, what, req.headers.get("authorization").map(|s| s.as_str()).unwrap_or(""), &body) {
+            Ok(v) => reply(stream, 200, &v),
+            Err((status, why)) => fail(stream, status, &why),
+        };
+    }
+    // Unless started with --open, only this computer may use anything else.
+    if !open && !stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false) {
+        return fail(stream, 403, "Only Joy Flow's sharing address answers other computers.");
+    }
+    if let Some(rest) = path.strip_prefix("/webhook-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/webhook/").map(|r| (r, false))) {
+        return webhook(stream, &req, rest.0, rest.1);
+    }
+    if let Some(rest) = path.strip_prefix("/form-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/form/").map(|r| (r, false))) {
+        return form(stream, &req, rest.0, rest.1);
+    }
+    // Everything else is for this computer's own editor.
+    let host = req.headers.get("host").cloned().unwrap_or_default();
+    let mine = [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    if !open && !mine.contains(&host) {
+        return fail(stream, 403, "Joy Flow's editor only answers on this computer.");
+    }
+    if let Some(origin) = req.headers.get("origin") {
+        if !open && !mine.iter().any(|m| *origin == format!("http://{m}")) {
+            return fail(stream, 403, "Another web page may not use Joy Flow.");
+        }
+    }
+    if req.method == "GET" && (path == "/" || path == "/index.html") {
+        return send(stream, 200, "text/html; charset=utf-8", &[("Content-Security-Policy".into(), "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'".into())], UI.as_bytes());
+    }
+    if !path.starts_with("/api/") {
+        return fail(stream, 404, "There is nothing at this address.");
+    }
+    if req.method != "GET" && !req.headers.contains_key("x-joy-flow") {
+        return fail(stream, 403, "This call is missing the X-Joy-Flow header.");
+    }
+    match api(&req) {
+        Ok((status, v)) => reply(stream, status, &v),
+        Err((status, why)) => fail(stream, status, &why),
+    }
+}
+
+type Api = Result<(u16, Value), (u16, String)>;
+
+fn bad(e: String) -> (u16, String) {
+    (400, e)
+}
+
+fn missing(what: &str) -> (u16, String) {
+    (404, format!("There is no such {what}."))
+}
+
+fn api(req: &Req) -> Api {
+    let parts: Vec<&str> = req.path.trim_start_matches("/api/").split('/').filter(|p| !p.is_empty()).collect();
+    let m = req.method.as_str();
+    match (m, parts.as_slice()) {
+        ("GET", ["status"]) => Ok((200, json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "home": store::home().to_string_lossy(), "max_runs": engine::max_runs(), "going": engine::going().into_iter().map(|(r, w)| json!({"run": r, "workflow": w})).collect::<Vec<_>>(), "engine": nodes::engine_url(), "time": crate::clock::iso(crate::clock::now_ms()), "approvals": std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).filter(|a| a["status"] == "waiting").count()}))),
+        ("GET", ["node-types"]) => Ok((200, nodes::catalog())),
+        ("GET", ["workflows"]) => {
+            let going = engine::going();
+            Ok((200, Value::Array(store::workflows().into_iter().map(|w| json!({"id": w["id"], "name": w["name"], "active": w["active"], "updated": w["updated"], "steps": w["nodes"].as_array().map(|n| n.len()), "triggers": w["nodes"].as_array().map(|n| n.iter().filter(|n| nodes::kind(n["type"].as_str().unwrap_or("")).map(|k| k.trigger).unwrap_or(false)).map(|n| n["type"].clone()).collect::<Vec<_>>()), "running": going.iter().filter(|(_, g)| w["id"] == g.as_str()).count()})).collect())))
+        }
+        ("POST", ["workflows"]) => {
+            let mut w = body_json(req).map_err(bad)?;
+            let mut remarks = Vec::new();
+            let mut arrived = req.query.contains_key("import");
+            if crate::pack::looks_like(&w) {
+                // A signed package: refused if it was changed; its signer is kept with it.
+                let (ours, from) = crate::pack::open(&w).map_err(bad)?;
+                w = ours;
+                remarks.push(if from["mine"] == true { "This package was signed on this computer.".to_string() } else if from["known"] == true { format!("Signed by {} (a signer you know). Nothing was changed since it was signed.", text(&from["signed_by"])) } else { format!("Signed by someone this computer doesn't know yet, who calls themself '{}'. Nothing was changed since it was signed. Look at what it may touch (Settings) before you run it.", text(&from["signed_by"])) });
+                arrived = false;
+            }
+            if crate::n8n::looks_like(&w) {
+                // A file exported from n8n: translated on the way in.
+                let (ours, said) = crate::n8n::convert(&w).map_err(bad)?;
+                w = ours;
+                remarks = said;
+            }
+            if arrived && w["settings"]["allow"]["on"] != true {
+                // A workflow from elsewhere is held to what its steps say they need.
+                w["settings"]["allow"] = crate::perms::needs(&w);
+                remarks.push("It may only touch what its steps name (see Settings, What this workflow may touch).".into());
+            }
+            // A new or brought-in workflow gets its own id and starts switched off.
+            w["id"] = Value::Null;
+            w["active"] = json!(false);
+            let mut w = store::save_workflow(w).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            if !remarks.is_empty() {
+                w["remarks"] = json!(remarks);
+            }
+            Ok((201, w))
+        }
+        ("GET", ["workflows", id]) => store::workflow(id).map(|w| (200, w)).ok_or(missing("workflow")),
+        ("GET", ["workflows", id, "package"]) => Ok((200, crate::pack::pack(&store::workflow(id).ok_or(missing("workflow"))?).map_err(bad)?)),
+        ("POST", ["needs"]) => Ok((200, crate::perms::needs(&body_json(req).map_err(bad)?))),
+        ("GET", ["templates"]) => Ok((200, json!(crate::templates::list()))),
+        ("POST", ["templates", id, "use"]) => {
+            let w = store::save_workflow(crate::templates::workflow(id).map_err(bad)?).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            Ok((201, w))
+        }
+        ("GET", ["trust"]) => Ok((200, crate::pack::who().map_err(bad)?)),
+        ("POST", ["trust"]) => {
+            let b = body_json(req).map_err(bad)?;
+            if b.get("me").is_some() {
+                crate::pack::set_name(&text(&b["me"])).map_err(bad)?;
+            }
+            if b.get("key").is_some() {
+                crate::pack::trust(&text(&b["key"]), &text(&b["name"])).map_err(bad)?;
+            }
+            Ok((200, crate::pack::who().map_err(bad)?))
+        }
+        ("GET", ["plugins"]) => Ok((200, json!(crate::plugin::list()))),
+        ("POST", ["plugins"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let wasm = crate::expr::unb64(b["wasm"].as_str().unwrap_or("")).ok_or_else(|| bad("the plug-in file did not arrive whole".into()))?;
+            Ok((201, crate::plugin::add(&text(&b["name"]), &wasm).map_err(bad)?))
+        }
+        ("DELETE", ["plugins", name]) => Ok((200, json!({"removed": crate::plugin::remove(name)}))),
+        ("GET", ["share"]) => Ok((200, crate::peer::settings())),
+        ("PUT", ["share"]) => {
+            let b = body_json(req).map_err(bad)?;
+            Ok((200, crate::peer::save(b["on"] == true, b["steps"] == true, b["new_token"] == true).map_err(bad)?))
+        }
+        ("PUT", ["workflows", id]) => {
+            let old = store::workflow(id).ok_or(missing("workflow"))?;
+            let mut w = body_json(req).map_err(bad)?;
+            w["id"] = json!(id);
+            w["created"] = old["created"].clone();
+            let w = store::save_workflow(w).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            Ok((200, w))
+        }
+        ("DELETE", ["workflows", id]) => {
+            let ok = store::delete_workflow(id);
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            if ok {
+                Ok((200, json!({"deleted": id})))
+            } else {
+                Err(missing("workflow"))
+            }
+        }
+        ("POST", ["workflows", id, "active"]) => {
+            let mut w = store::workflow(id).ok_or(missing("workflow"))?;
+            w["active"] = json!(body_json(req).map_err(bad)?["active"] == true);
+            let w = store::save_workflow(w).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            Ok((200, json!({"id": id, "active": w["active"]})))
+        }
+        ("POST", ["workflows", id, "run"]) => {
+            let saved = store::workflow(id).ok_or(missing("workflow"))?;
+            let b = body_json(req).map_err(bad)?;
+            // The editor may run what is on screen before it is saved.
+            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else { saved };
+            wf["id"] = json!(id);
+            let data = match &b["data"] {
+                Value::Array(a) => a.clone(),
+                Value::Null => vec![],
+                o => vec![o.clone()],
+            };
+            let trigger = b["trigger"].as_str().map(String::from);
+            engine::pick_trigger(&wf, trigger.as_deref()).map_err(bad)?;
+            let start = Start { workflow: wf, trigger, mode: "manual".into(), data, respond: None, depth: 0 , resume: None };
+            if req.query.get("wait").map(|w| w == "1").unwrap_or(false) {
+                let run_id = store::new_id("r");
+                let (record, _) = engine::run(start, run_id, Default::default());
+                return Ok((200, record));
+            }
+            Ok((202, json!({"run": engine::spawn(start)})))
+        }
+        ("POST", ["workflows", id, "step"]) => {
+            // One step alone, fed by what the steps before it gave last time (or pinned data).
+            let saved = store::workflow(id).ok_or(missing("workflow"))?;
+            let b = body_json(req).map_err(bad)?;
+            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else { saved };
+            wf["id"] = json!(id);
+            let last = store::runs(id, 20).into_iter().find(|r| r["partial"] != true && r["steps"].as_array().map(|s| !s.is_empty()).unwrap_or(false)).and_then(|r| store::find_run(r["id"].as_str().unwrap_or("")));
+            let start = engine::one_step(wf, &text(&b["node"]), b["items"].as_array().cloned(), last.as_ref()).map_err(bad)?;
+            let (record, _) = engine::run(start, store::new_id("r"), Default::default());
+            Ok((200, record))
+        }
+        ("GET", ["workflows", id, "history"]) => Ok((200, Value::Array(store::history(id)))),
+        ("GET", ["workflows", id, "history", version]) => store::old_version(id, version).map(|w| (200, w)).ok_or(missing("version")),
+        ("POST", ["workflows", id, "history", version, "restore"]) => {
+            let now = store::workflow(id).ok_or(missing("workflow"))?;
+            let mut w = store::old_version(id, version).ok_or(missing("version"))?;
+            w["id"] = json!(id);
+            w["active"] = now["active"].clone();
+            let w = store::save_workflow(w).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            Ok((200, w))
+        }
+        ("POST", ["runs", id, "again"]) => {
+            // From the step that failed, with what the earlier steps gave then.
+            let run = store::find_run(id).ok_or(missing("run"))?;
+            let wf = store::workflow(run["workflow_id"].as_str().unwrap_or("")).ok_or(missing("workflow"))?;
+            let b = body_json(req).map_err(bad)?;
+            let (start, note) = engine::again(&run, wf, b["node"].as_str()).map_err(bad)?;
+            Ok((202, json!({"run": engine::spawn(start), "note": note})))
+        }
+        ("POST", ["runs", id, "explain"]) => {
+            let run = store::find_run(id).ok_or(missing("run"))?;
+            let wf = store::workflow(run["workflow_id"].as_str().unwrap_or("")).ok_or(missing("workflow"))?;
+            let b = body_json(req).map_err(bad)?;
+            crate::build::explain(&run, &wf, &text(&b["ai"])).map(|v| (200, v)).map_err(bad)
+        }
+        ("GET", ["approvals"]) => {
+            let mut all: Vec<Value> = std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).collect();
+            all.sort_by_key(|a| (a["status"] != "waiting", std::cmp::Reverse(text(&a["asked"]))));
+            all.truncate(100);
+            Ok((200, Value::Array(all)))
+        }
+        ("POST", ["approvals", id]) => {
+            if !store::safe_id(id) {
+                return Err(missing("question"));
+            }
+            let file = store::home().join("approvals").join(format!("{id}.json"));
+            let mut a = store::read_json(&file).ok_or(missing("question"))?;
+            if a["status"] != "waiting" {
+                return Err(bad("This was answered already.".into()));
+            }
+            let b = body_json(req).map_err(bad)?;
+            a["status"] = json!(if b["approve"] == true { "approved" } else { "declined" });
+            a["note"] = json!(text(&b["note"]));
+            a["decided"] = json!(crate::clock::iso(crate::clock::now_ms()));
+            store::write_json(&file, &a).map_err(bad)?;
+            sched::tend_parked(crate::clock::now_ms());
+            Ok((200, a))
+        }
+        ("GET", ["runs"]) => {
+            let limit = req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50usize).min(500);
+            Ok((200, Value::Array(store::runs(req.query.get("workflow").map(|s| s.as_str()).unwrap_or(""), limit))))
+        }
+        ("GET", ["runs", id]) => store::find_run(id).map(|r| (200, r)).ok_or(missing("run")),
+        ("POST", ["runs", id, "stop"]) => Ok((200, json!({"stopping": engine::stop(id)}))),
+        ("DELETE", ["runs", id]) => {
+            if store::delete_run(id) {
+                Ok((200, json!({"deleted": id})))
+            } else {
+                Err(missing("run"))
+            }
+        }
+        ("GET", ["credentials"]) => Ok((200, json!({"saved": creds::list(), "kinds": creds::kinds()}))),
+        ("POST", ["credentials"]) => {
+            let b = body_json(req).map_err(bad)?;
+            creds::save(&text(&b["name"]), b["kind"].as_str().unwrap_or("other"), &b["data"]).map_err(bad)?;
+            Ok((201, json!({"saved": b["name"]})))
+        }
+        ("POST", ["credentials", name, "test"]) => {
+            // Tries the connection: signs in, lists a tool server's tools, or asks an AI for its models.
+            let a = match creds::auth(name) {
+                Ok(a) => a,
+                Err(e) => return Ok((200, json!({"ok": false, "result": e}))),
+            };
+            let r: Result<String, String> = match a.kind.as_str() {
+                "mcp" | "mcp-web" => nodes::mcp_target("mcp.call", &Value::Null, Some(&a), &|_| Ok(String::new()), &|_| Ok(Value::Null)).and_then(|t| nodes::mcp(&t, "", &Value::Null, Duration::from_secs(30))).map(|v| format!("works, {} tools", v["tools"].as_array().map(|t| t.len()).unwrap_or(0))),
+                "oauth2" => Ok("signed in and got an access token".into()),
+                "ai" => nodes::chat(&nodes::Chat { history: Vec::new(), url: nodes::chat_url("", &Some(a.clone())), model: String::new(), system: String::new(), prompt: "Say OK.".into(), json: false, max_tokens: 5, temperature: 0.0, timeout: 60.0 }, &Some(a.clone())).map(|(_, info)| format!("works, model {}", text(&info["model"]))),
+                _ if !a.base_url.is_empty() => {
+                    let mut req = nodes::agent(&a.base_url, Duration::from_secs(20)).map_err(bad)?.get(&a.base_url);
+                    for (k, v) in &a.headers {
+                        req = req.set(k, v);
+                    }
+                    for (k, v) in &a.query {
+                        req = req.query(k, v);
+                    }
+                    match req.call() {
+                        Ok(r) => Ok(format!("the service answered {}", r.status())),
+                        Err(ureq::Error::Status(c, _)) if c == 401 || c == 403 => Err(format!("the service refused the sign-in ({c})")),
+                        Err(ureq::Error::Status(c, _)) => Ok(format!("the service is reachable (it answered {c} at its base address)")),
+                        Err(e) => Err(format!("can't reach {}: {e}", a.base_url)),
+                    }
+                }
+                _ => Ok("saved and readable (nothing to call until a step uses it)".into()),
+            };
+            Ok((200, match r {
+                Ok(m) => json!({"ok": true, "result": m}),
+                Err(e) => json!({"ok": false, "result": e}),
+            }))
+        }
+        ("DELETE", ["credentials", name]) => {
+            if creds::delete(name) {
+                Ok((200, json!({"deleted": name})))
+            } else {
+                Err(missing("sign-in"))
+            }
+        }
+        ("GET", ["variables"]) => Ok((200, store::variables())),
+        ("PUT", ["variables"]) => {
+            let b = body_json(req).map_err(bad)?;
+            if !b.is_object() {
+                return Err(bad("variables must be an object".into()));
+            }
+            store::write_json(&store::home().join("variables.json"), &b).map_err(bad)?;
+            Ok((200, b))
+        }
+        ("POST", ["build"]) => {
+            // Plain words in, a workflow for the canvas out (not saved).
+            let b = body_json(req).map_err(bad)?;
+            let current = Some(&b["current"]).filter(|c| c.is_object());
+            crate::build::build(&text(&b["text"]), current, &text(&b["ai"])).map(|v| (200, v)).map_err(bad)
+        }
+        ("POST", ["mcp", "tools"]) => {
+            // The editor's tool finder: the tools of the server a step's settings name.
+            let b = body_json(req).map_err(bad)?;
+            let p = b["params"].clone();
+            let ty = text(&b["type"]);
+            let saved = match p["server"].as_str().filter(|s| !s.trim().is_empty() && ty == "mcp.call") {
+                Some(name) => Some(crate::creds::auth(name.trim()).map_err(bad)?),
+                None => None,
+            };
+            let get = |name: &str| -> Result<Value, String> {
+                Ok(match &p[name] {
+                    Value::Null => nodes::kind(&ty).and_then(|k| k.params.as_array().and_then(|l| l.iter().find(|x| x["name"] == name)).map(|x| x["default"].clone())).unwrap_or(Value::Null),
+                    v => v.clone(),
+                })
+            };
+            let target = nodes::mcp_target(&ty, &p, saved.as_ref(), &|n| get(n).map(|v| text(&v)), &get).map_err(bad)?;
+            nodes::mcp(&target, "", &Value::Null, Duration::from_secs(30)).map(|v| (200, v)).map_err(bad)
+        }
+        ("POST", ["try"]) => {
+            // The editor's expression tester.
+            let b = body_json(req).map_err(bad)?;
+            struct S(Value);
+            impl crate::expr::Scope for S {
+                fn var(&self, n: &str) -> Value {
+                    match n {
+                        "json" | "item" => self.0.clone(),
+                        "now" => json!(crate::clock::iso(crate::clock::now_ms())),
+                        _ => Value::Null,
+                    }
+                }
+                fn node(&self, _: &str) -> Value {
+                    Value::Null
+                }
+            }
+            match crate::expr::fill(&text(&b["text"]), &S(b["json"].clone())) {
+                Ok(v) => Ok((200, json!({ "value": v }))),
+                Err(e) => Ok((200, json!({ "error": e }))),
+            }
+        }
+        _ => Err((404, "There is nothing at this address.".into())),
+    }
+}
+
+fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
+    let rest = rest.trim_matches('/');
+    let found = store::workflows().into_iter().filter(|w| test || w["active"] == true).find_map(|w| {
+        let node = w["nodes"].as_array()?.iter().find(|n| {
+            let p = &n["params"];
+            let method = p["method"].as_str().unwrap_or("any");
+            n["type"] == "trigger.webhook" && n["disabled"] != true && p["path"].as_str().unwrap_or("my-hook").trim_matches('/') == rest && (method == "any" || method == req.method)
+        })?;
+        Some((w.clone(), node.clone()))
+    });
+    let Some((wf, node)) = found else {
+        return fail(stream, 404, if test { "No workflow has this webhook address." } else { "No switched-on workflow has this webhook address." });
+    };
+    let secret = node["params"]["secret"].as_str().unwrap_or("");
+    if !secret.is_empty() && req.headers.get("x-joy-secret").map(|s| s.as_str()) != Some(secret) && req.query.get("secret").map(|s| s.as_str()) != Some(secret) {
+        return fail(stream, 403, "The secret is missing or wrong.");
+    }
+    let body: Value = if req.body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&req.body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&req.body)))
+    };
+    let mut headers = req.headers.clone();
+    headers.remove("x-joy-secret");
+    let mut query = req.query.clone();
+    query.remove("secret");
+    let data = vec![json!({"method": req.method, "path": rest, "query": query, "headers": headers, "body": body})];
+    let at_once = node["params"]["respond"] == "at once";
+    let (tx, rx) = std::sync::mpsc::channel();
+    let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
+    let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "webhook".into(), data, respond: if at_once { None } else { Some(tx) }, depth: 0 , resume: None });
+    if at_once {
+        return reply(stream, 202, &json!({"run": run, "status": "started"}));
+    }
+    match rx.recv_timeout(Duration::from_secs(limit + 5)) {
+        Ok(answer) => {
+            let status = answer["status"].as_u64().unwrap_or(200) as u16;
+            let mut extra: Vec<(String, String)> = answer["headers"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), text(v))).collect();
+            extra.push(("X-Joy-Run".into(), run));
+            let kind = extra.iter().position(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|i| extra.remove(i).1);
+            match &answer["body"] {
+                Value::String(s) => send(stream, status, kind.as_deref().unwrap_or("text/plain; charset=utf-8"), &extra, s.as_bytes()),
+                o => send(stream, status, kind.as_deref().unwrap_or("application/json"), &extra, o.to_string().as_bytes()),
+            }
+        }
+        Err(_) => reply(stream, 202, &json!({"run": run, "status": "still running"})),
+    }
+}
+
+fn html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A form trigger's questions: (name, label, kind, must-fill, choices).
+pub fn form_fields(spec: &str) -> Vec<(String, String, String, bool, Vec<String>)> {
+    let mut out = Vec::new();
+    for line in spec.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (name, rest) = line.split_once(':').unwrap_or((line, line));
+        let mut label = rest.trim().to_string();
+        let must = label.contains('*');
+        label = label.replace('*', "").trim().to_string();
+        let (mut kind, mut picks) = ("text".to_string(), Vec::new());
+        if let (Some(a), true) = (label.rfind('('), label.ends_with(')')) {
+            let k = label[a + 1..label.len() - 1].trim().to_string();
+            if let Some(list) = k.strip_prefix("pick:") {
+                kind = "pick".into();
+                picks = list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                label = label[..a].trim().to_string();
+            } else if ["long", "email", "number", "date", "yes"].contains(&k.as_str()) {
+                kind = k;
+                label = label[..a].trim().to_string();
+            }
+        }
+        let name: String = name.trim().chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+        if !name.is_empty() {
+            out.push((name, label, kind, must, picks));
+        }
+    }
+    out
+}
+
+/// A workflow's own form: GET shows it, POST starts a run with the answers.
+fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
+    let rest = rest.trim_matches('/');
+    let found = store::workflows().into_iter().filter(|w| test || w["active"] == true).find_map(|w| {
+        let node = w["nodes"].as_array()?.iter().find(|n| n["type"] == "trigger.form" && n["disabled"] != true && n["params"]["path"].as_str().unwrap_or("my-form").trim_matches('/') == rest)?;
+        Some((w.clone(), node.clone()))
+    });
+    let page = |title: &str, body: &str| format!("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{}</title><style>body{{font:16px system-ui,sans-serif;background:#0f1320;color:#e8ebf5;display:flex;justify-content:center;padding:40px 16px}}main{{width:100%;max-width:520px;background:#181d2e;border:1px solid #2a3150;border-radius:14px;padding:28px}}h1{{font-size:22px;margin:0 0 6px}}p{{color:#aab1c9}}label{{display:block;margin:16px 0 6px;font-weight:600}}input,textarea,select{{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a3150;background:#0f1320;color:inherit;font:inherit}}input[type=checkbox]{{width:auto}}textarea{{min-height:110px}}button{{margin-top:20px;padding:11px 22px;border:0;border-radius:8px;background:#6d7cff;color:#fff;font:inherit;font-weight:600;cursor:pointer}}</style></head><body><main>{}</main></body></html>", html(title), body);
+    let Some((wf, node)) = found else {
+        return send(stream, 404, "text/html; charset=utf-8", &[], page("No form here", "<h1>No form here</h1><p>No switched-on workflow has a form at this address.</p>").as_bytes());
+    };
+    let p = |name: &str, default: &str| match &node["params"][name] {
+        Value::Null => default.to_string(),
+        v => text(v),
+    };
+    let fields = form_fields(&p("fields", "name: Your name"));
+    let title = p("title", "Tell us");
+    if req.method != "POST" {
+        let mut body = format!("<h1>{}</h1><p>{}</p><form method=post>", html(&title), html(&p("intro", "")));
+        for (name, label, kind, must, picks) in &fields {
+            let need = if *must { " required" } else { "" };
+            body += &format!("<label for='{name}'>{}{}</label>", html(label), if *must { " *" } else { "" });
+            body += &match kind.as_str() {
+                "long" => format!("<textarea id='{name}' name='{name}'{need}></textarea>"),
+                "yes" => format!("<input type=checkbox id='{name}' name='{name}' value='yes'>"),
+                "pick" => format!("<select id='{name}' name='{name}'{need}>{}</select>", picks.iter().map(|o| format!("<option>{}</option>", html(o))).collect::<String>()),
+                k => format!("<input type='{k}' id='{name}' name='{name}'{need}>"),
+            };
+        }
+        body += &format!("<button type=submit>{}</button></form>", html(&p("button", "Send")));
+        return send(stream, 200, "text/html; charset=utf-8", &[], page(&title, &body).as_bytes());
+    }
+    let sent: HashMap<String, String> = if req.headers.get("content-type").map(|c| c.contains("json")).unwrap_or(false) {
+        serde_json::from_slice::<Value>(&req.body).ok().and_then(|v| v.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), text(v))).collect())).unwrap_or_default()
+    } else {
+        String::from_utf8_lossy(&req.body).split('&').filter(|x| !x.is_empty()).map(|x| x.split_once('=').unwrap_or((x, ""))).map(|(k, v)| (url_decode(k), url_decode(v))).collect()
+    };
+    let mut item = serde_json::Map::new();
+    for (name, label, kind, must, _) in &fields {
+        let v = sent.get(name).cloned().unwrap_or_default();
+        if *must && v.trim().is_empty() {
+            return send(stream, 400, "text/html; charset=utf-8", &[], page(&title, &format!("<h1>{}</h1><p>Please fill in: {}. Go back and try again.</p>", html(&title), html(label))).as_bytes());
+        }
+        item.insert(name.clone(), match kind.as_str() {
+            "yes" => json!(v == "yes" || v == "true" || v == "on"),
+            "number" => v.trim().parse::<f64>().map(crate::expr::num).unwrap_or(Value::Null),
+            _ => json!(v),
+        });
+    }
+    item.insert("sent".into(), json!(crate::clock::iso(crate::clock::now_ms())));
+    let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "form".into(), data: vec![Value::Object(item)], ..Default::default() });
+    send(stream, 200, "text/html; charset=utf-8", &[("X-Joy-Run".into(), run)], page(&title, &format!("<h1>{}</h1><p>{}</p>", html(&title), html(&p("thanks", "Thank you.")))).as_bytes());
+}
+
+/// A plain call to the local service (the command line uses it): (status, body).
+pub fn call(port: u16, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, String), String> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("Joy Flow isn't running on port {port}: {e}"))?;
+    let b = body.map(|b| b.to_string()).unwrap_or_default();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Joy-Flow: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).map_err(|e| e.to_string())?;
+    let mut all = Vec::new();
+    s.read_to_end(&mut all).map_err(|e| e.to_string())?;
+    let t = String::from_utf8_lossy(&all).to_string();
+    let status = t.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    Ok((status, t.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default()))
+}

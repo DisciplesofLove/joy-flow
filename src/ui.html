@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Joy Flow</title>
+<style>
+:root{--bg:#0f1218;--panel:#171b24;--panel2:#1e2430;--line:#2b3342;--text:#e8ecf3;--dim:#93a0b5;--accent:#6c8cff;--accent2:#8f6cff;--ok:#3ecf8e;--bad:#ff6b6b;--warn:#f5b84b;--start:#3ecf8e;--data:#4db5ff;--logic:#f5b84b;--act:#ff8f6b;--ai:#c58bff;--files:#5fd4c4;--sys:#9aa7bd}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.45 Inter,"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;display:flex;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.danger:hover{border-color:var(--bad);color:var(--bad)}
+button.ghost{background:none;border-color:transparent;color:var(--dim)}
+input,select,textarea{background:#0c0f14;border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+textarea{min-height:70px;resize:vertical;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+input[type=checkbox]{width:auto}
+#side{width:250px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;flex:none}
+#brand{padding:16px 16px 10px;font-weight:700;font-size:18px;letter-spacing:.2px}
+#brand span{background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+#side h4{margin:14px 16px 6px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+#wfs{overflow:auto;flex:1;padding:0 8px}
+.wf{padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:8px}
+.wf:hover{background:var(--panel2)}
+.wf.sel{background:var(--panel2);outline:1px solid var(--line)}
+.wf .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:#465066;flex:none}
+.dot.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+#sidefoot{padding:10px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line)}
+#main{flex:1;display:flex;flex-direction:column;min-width:0}
+#top{height:54px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;align-items:center;gap:8px;padding:0 12px;flex:none}
+#name{font-size:16px;font-weight:600;background:none;border-color:transparent;max-width:340px}
+#name:hover{border-color:var(--line)}
+.sp{flex:1}
+.switch{display:flex;align-items:center;gap:6px;color:var(--dim);cursor:pointer;user-select:none}
+.switch i{width:34px;height:20px;border-radius:10px;background:#3a4356;position:relative;transition:.15s}
+.switch i:after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}
+.switch.on i{background:var(--ok)}.switch.on i:after{left:16px}
+#work{flex:1;display:flex;min-height:0}
+#palette{width:230px;background:var(--panel);border-right:1px solid var(--line);overflow:auto;flex:none;padding:8px}
+#palette input{margin-bottom:6px}
+.grp{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:10px 6px 4px}
+.kind{padding:6px 8px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:center}
+.kind:hover{background:var(--panel2)}
+.kind b{width:10px;height:10px;border-radius:3px;flex:none}
+#canvas{flex:1;position:relative;overflow:hidden;background:radial-gradient(circle,#232a38 1px,transparent 1.2px) 0 0/22px 22px;cursor:grab}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+#edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
+#edges path{fill:none;stroke:#566380;stroke-width:2.2;pointer-events:stroke;cursor:pointer}
+#edges path:hover{stroke:var(--bad)}
+#edges path.lit{stroke:var(--ok)}
+#edges path.draft{stroke:var(--accent);stroke-dasharray:5 4;pointer-events:none}
+.node{position:absolute;width:210px;background:var(--panel2);border:1.5px solid var(--line);border-radius:12px;cursor:move;user-select:none;box-shadow:0 6px 18px #0006}
+.node.sel{border-color:var(--accent)}
+.node.ok{border-color:var(--ok)}.node.err{border-color:var(--bad)}.node.off{opacity:.45}
+.node .hd{padding:9px 12px 3px;display:flex;gap:8px;align-items:center;font-weight:600}
+.node .hd b{width:10px;height:10px;border-radius:3px;flex:none}
+.node .hd span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node .ty{padding:0 12px 9px 30px;color:var(--dim);font-size:12px}
+.node .badge{position:absolute;right:8px;top:-10px;background:var(--ok);color:#06210f;border-radius:10px;font-size:11px;font-weight:700;padding:1px 7px}
+.node.err .badge{background:var(--bad);color:#2b0606}
+.port{position:absolute;width:14px;height:14px;border-radius:50%;background:#0c0f14;border:2px solid #7786a3;cursor:crosshair}
+.port:hover{border-color:var(--accent);background:var(--accent)}
+.port.in{left:-8px}.port.out{right:-8px}
+.plabel{position:absolute;font-size:10.5px;color:var(--dim);white-space:nowrap;pointer-events:none}
+#panel{width:380px;background:var(--panel);border-left:1px solid var(--line);overflow:auto;flex:none;padding:14px;display:none}
+#panel h3{margin:0 0 2px}
+#panel .about{color:var(--dim);margin-bottom:12px;font-size:13px}
+label.f{display:block;margin:10px 0 4px;color:var(--dim);font-size:12.5px}
+.help{color:var(--dim);font-size:11.5px;margin-top:3px}
+.tabs{display:flex;gap:4px;margin:0 0 10px;border-bottom:1px solid var(--line)}
+.tabs div{padding:6px 10px;cursor:pointer;color:var(--dim);border-bottom:2px solid transparent}
+.tabs div.on{color:var(--text);border-color:var(--accent)}
+.frow{display:flex;gap:6px;margin-bottom:6px}
+.frow input:first-child{width:38%}
+pre{background:#0c0f14;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:var(--dim);pointer-events:none;text-align:center}
+#empty b{color:var(--text);font-size:20px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);padding:9px 16px;border-radius:10px;display:none;z-index:9;max-width:70vw}
+#toast.bad{border-color:var(--bad)}
+#modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:8}
+#modal>div{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:min(860px,92vw);max-height:86vh;overflow:auto}
+table{width:100%;border-collapse:collapse}
+td,th{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}
+th{color:var(--dim);font-weight:500}
+tr.row{cursor:pointer}tr.row:hover{background:var(--panel2)}
+.st{font-weight:600}.st.success{color:var(--ok)}.st.error,.st.interrupted{color:var(--bad)}.st.running,.st.queued{color:var(--warn)}.st.stopped{color:var(--dim)}
+.node.note{background:#4a4222;border-color:#7d6f2e;width:230px;box-shadow:0 4px 12px #0005}
+.node.note .tx{padding:10px 12px;white-space:pre-wrap;word-break:break-word;font-size:13px;color:#f4ecc8;overflow:hidden;height:100%}
+.node .pin{position:absolute;left:8px;top:-10px;background:var(--warn);color:#2b1f00;border-radius:10px;font-size:11px;font-weight:700;padding:1px 7px}
+.st.waiting{color:var(--accent)}
+.count{background:var(--warn);color:#2b1f00;border-radius:10px;font-size:11px;font-weight:700;padding:0 7px;margin-left:6px}
+textarea.code{min-height:220px;white-space:pre;tab-size:2}
+#runbar{position:absolute;left:12px;bottom:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:none;max-width:60%;z-index:2}
+#zoom{position:absolute;right:12px;bottom:12px;display:flex;gap:4px;z-index:2}
+</style>
+</head>
+<body>
+<div id="side">
+  <div id="brand"><span>Joy Flow</span></div>
+  <div style="padding:0 10px;display:flex;flex-direction:column;gap:6px"><button class="primary" style="width:100%" onclick="describe(false)">&#10024; Describe a workflow</button><button style="width:100%" onclick="newWf()">+ Empty workflow</button><button style="width:100%" onclick="showTemplates()">Start from a template</button></div>
+  <h4>Workflows</h4>
+  <div style="padding:0 10px 6px"><input id="wfind" placeholder="Find a workflow..." oninput="drawList()"></div>
+  <div id="wfs"></div>
+  <div id="sidefoot">
+    <button onclick="showApprovals()">Approvals<span id="apc"></span></button>
+    <button onclick="showRuns('')">All runs</button>
+    <button onclick="showSignins()">Connections</button>
+    <button onclick="showMore()">Plug-ins and sharing</button>
+    <button onclick="importWf()">Import a workflow file</button>
+    <div id="stat" class="help"></div>
+  </div>
+</div>
+<div id="main">
+  <div id="top">
+    <input id="name" placeholder="Workflow name" oninput="touch()">
+    <span id="dirty" class="help"></span>
+    <div class="sp"></div>
+    <div id="act" class="switch" onclick="toggleActive()"><i></i><span>Off</span></div>
+    <button onclick="undo()" title="Undo (Ctrl+Z)">&#8630;</button><button onclick="redo()" title="Redo (Ctrl+Shift+Z)">&#8631;</button>
+    <button onclick="describe(true)" title="Change this workflow by describing what you want">&#10024; Change with words</button>
+    <button onclick="showRuns(cur.id)">Runs</button>
+    <button onclick="showHistory()">History</button>
+    <button onclick="showSettings()">Settings</button>
+    <button onclick="exportWf()">Export</button>
+    <button class="danger" onclick="delWf()">Delete</button>
+    <button onclick="save()">Save</button>
+    <button class="primary" id="runbtn" onclick="runNow()">&#9654; Run</button>
+  </div>
+  <div id="work">
+    <div id="palette"><input id="find" placeholder="Find a step..." oninput="drawPalette()"><div id="kinds"></div></div>
+    <div id="canvas">
+      <div id="world"><svg id="edges"></svg></div>
+      <div id="empty"><b>Start with a step from the left</b><div>Pick what starts the workflow, then add steps and join the dots.</div></div>
+      <div id="runbar"></div>
+      <div id="zoom"><button onclick="zoomBy(1.15)">+</button><button onclick="zoomBy(.87)">&minus;</button><button onclick="fit()">Fit</button></div>
+    </div>
+    <div id="panel"></div>
+  </div>
+</div>
+<div id="modal" onclick="if(event.target==this)closeModal()"><div id="mbody"></div></div>
+<div id="toast"></div>
+<input type="file" id="file" accept=".json" style="display:none">
+<script>
+"use strict";
+const $=s=>document.querySelector(s), el=(t,c,h)=>{const e=document.createElement(t);if(c)e.className=c;if(h!=null)e.innerHTML=h;return e};
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const COL={Start:"var(--start)",Data:"var(--data)",Logic:"var(--logic)",Actions:"var(--act)",AI:"var(--ai)",Files:"var(--files)",System:"var(--sys)"};
+let kinds=[],kmap={},wfs=[],cur=null,sel=null,dirty=false,lastRun=null,view={x:60,y:60,z:1},creds=[],tab="settings";
+async function api(method,path,body){
+  const r=await fetch("/api/"+path,{method,headers:{"X-Joy-Flow":"1","Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({error:"The engine sent something unreadable."}));
+  if(!r.ok)throw new Error(j.error||("Error "+r.status));
+  return j;
+}
+function toast(msg,bad){const t=$("#toast");t.textContent=msg;t.className=bad?"bad":"";t.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display="none",bad?6000:2200)}
+const fail=e=>toast(e.message||String(e),true);
+function touch(){dirty=true;$("#dirty").textContent="not saved";clearTimeout(touch.t);touch.t=setTimeout(snap,350)}
+// Undo: snapshots of the workflow's steps, taken a moment after each change.
+let hist=[],hpos=-1;
+const shot=()=>JSON.stringify({nodes:cur.nodes,edges:cur.edges,settings:cur.settings||null});
+function snap(){clearTimeout(touch.t);if(!cur)return;const s=shot();if(hist[hpos]===s)return;hist=hist.slice(0,hpos+1);hist.push(s);if(hist.length>100)hist.shift();hpos=hist.length-1}
+function resetHist(){hist=[];hpos=-1;snap()}
+function back(to){const v=JSON.parse(hist[to]);hpos=to;cur.nodes=v.nodes;cur.edges=v.edges;if(v.settings)cur.settings=v.settings;if(!cur.nodes.some(n=>n.id==sel))sel=null;dirty=true;$("#dirty").textContent="not saved";draw()}
+function undo(){if(!cur)return;snap();if(hpos>0)back(hpos-1);else toast("Nothing to undo.")}
+function redo(){if(!cur)return;if(hpos<hist.length-1)back(hpos+1);else toast("Nothing to redo.")}
+// Copy and paste of a step (also between workflows).
+let clip=null;
+function copyNode(){const n=cur&&cur.nodes.find(n=>n.id==sel);if(!n)return;clip=JSON.stringify(n);try{localStorage.setItem("joyflow-clip",clip)}catch(e){}toast("Copied '"+n.name+"'. Ctrl+V pastes it.")}
+function pasteNode(){let c=clip;try{c=c||localStorage.getItem("joyflow-clip")}catch(e){}if(!c||!cur)return;const n=JSON.parse(c);if(!kmap[n.type])return;n.id=uid();n.pos=[n.pos[0]+40,n.pos[1]+70];while(cur.nodes.some(x=>Math.abs(x.pos[0]-n.pos[0])<30&&Math.abs(x.pos[1]-n.pos[1])<30))n.pos[1]+=80;
+  const base=n.name.replace(/ \d+$/,"");let i=2;while(cur.nodes.some(x=>x.name==n.name))n.name=base+" "+i++;cur.nodes.push(n);sel=n.id;touch();draw();reveal(n)}
+function uid(){return "n"+Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
+
+async function boot(){
+  kinds=await api("GET","node-types");kinds.forEach(k=>kmap[k.type]=k);
+  drawPalette();await loadList();
+  if(wfs.length)await openWf(wfs[0].id);else await newWf();
+  setInterval(status,4000);status();
+}
+function drawList(){const q=($("#wfind").value||"").toLowerCase();const box=$("#wfs");box.innerHTML="";$("#wfind").parentNode.style.display=wfs.length>6||q?"block":"none";
+  for(const w of wfs){if(q&&!w.name.toLowerCase().includes(q))continue;const d=el("div","wf"+(cur&&cur.id==w.id?" sel":""),`<i class="dot ${w.active?"on":""}"></i><span class="nm">${esc(w.name)}</span>`);d.onclick=()=>openWf(w.id);box.append(d)}}
+async function status(){try{const s=await api("GET","status");$("#stat").textContent=s.going.length?s.going.length+" running now":"Engine ready, up to "+s.max_runs+" runs at once";$("#apc").innerHTML=s.approvals?`<span class="count">${s.approvals}</span>`:""}catch(e){$("#stat").textContent="Engine not answering"}}
+async function loadList(){wfs=await api("GET","workflows");drawList()}
+async function leave(){if(dirty&&cur&&confirmSave()){await save()}}
+function confirmSave(){return true}
+async function openWf(id){try{await leave();cur=await api("GET","workflows/"+id);sel=null;lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();draw();fit();loadList()}catch(e){fail(e)}}
+async function newWf(){try{await leave();cur=await api("POST","workflows",{name:"My workflow",nodes:[{id:uid(),type:"trigger.manual",name:"Run by hand",params:{},pos:[80,160]}],edges:[]});sel=null;lastRun=null;dirty=false;resetHist();draw();fit();loadList()}catch(e){fail(e)}}
+async function save(){if(!cur)return;try{cur.name=$("#name").value||"My workflow";cur=await api("PUT","workflows/"+cur.id,cur);dirty=false;$("#dirty").textContent="saved";loadList();return true}catch(e){fail(e);return false}}
+async function delWf(){if(!cur||!confirm("Delete '"+cur.name+"' and its run history?"))return;try{await api("DELETE","workflows/"+cur.id);cur=null;dirty=false;await loadList();if(wfs.length)openWf(wfs[0].id);else newWf()}catch(e){fail(e)}}
+async function toggleActive(){if(!cur)return;if(!(await save()))return;try{const r=await api("POST","workflows/"+cur.id+"/active",{active:!cur.active});cur.active=r.active;drawTop();loadList();toast(cur.active?"Switched on: its schedules and webhooks are live.":"Switched off.")}catch(e){fail(e)}}
+function download(obj,ending){const a=el("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:"application/json"}));a.download=(cur.name||"workflow").replace(/[^\w-]+/g,"-")+ending;a.click()}
+function exportWf(){modal(`<h3 style="margin-top:0">Export '${esc(cur.name)}'</h3><div class="kind" id="ex1"><b style="background:var(--accent)"></b><span><b style="all:unset;font-weight:600">A plain file</b><div class="help">For your own backups.</div></span></div><div class="kind" id="ex2"><b style="background:var(--ok)"></b><span><b style="all:unset;font-weight:600">A signed package</b><div class="help">For giving to someone else. It carries your signature, so they can see it is from you and that nobody changed it, and the list of what it may touch. Pinned test data stays here.</div></span></div><div style="text-align:right;margin-top:10px"><button onclick="closeModal()">Close</button></div>`);
+  $("#ex1").onclick=()=>{download(cur,".flow.json");closeModal()};$("#ex2").onclick=async()=>{try{if(dirty)await save();download(await api("GET","workflows/"+cur.id+"/package"),".joyflow-package.json");closeModal()}catch(e){fail(e)}}}
+function importWf(){const f=$("#file");f.onchange=async()=>{try{const w=JSON.parse(await f.files[0].text());const s=await api("POST","workflows?import=1",w);await loadList();await openWf(s.id);if(s.remarks&&s.remarks.length)modal(`<h3 style="margin-top:0">Brought in, switched off</h3><div class="help">Look it over before you switch it on:</div><ul>${s.remarks.map(r=>"<li>"+esc(r)+"</li>").join("")}</ul><div style="text-align:right"><button onclick="closeModal()">OK</button></div>`);else toast("Imported, switched off. Look it over before switching it on.")}catch(e){fail(e)}f.value=""};f.click()}
+
+function drawTop(){$("#name").value=cur.name||"";const a=$("#act");a.className="switch"+(cur.active?" on":"");a.querySelector("span").textContent=cur.active?"On":"Off"}
+function drawPalette(){const q=$("#find").value.toLowerCase(),box=$("#kinds");box.innerHTML="";let g="";
+  if(q&&cur){const hits=cur.nodes.filter(n=>(n.name+" "+JSON.stringify(n.params)).toLowerCase().includes(q));if(hits.length){box.append(el("div","grp","On the canvas"));for(const n of hits){const d=el("div","kind",`<b style="background:${COL[kmap[n.type].group]||"#888"}"></b><span>${esc(n.name)}</span>`);d.onclick=()=>{sel=n.id;tab="settings";draw();reveal(n)};box.append(d)}}}
+  for(const k of kinds){if(q&&!(k.label+k.about+k.group).toLowerCase().includes(q))continue;
+    if(k.group!=g){g=k.group;box.append(el("div","grp",esc(g)))}
+    const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(k.label)}</span>`);d.title=k.about;d.onclick=()=>addNode(k);box.append(d)}}
+function defaults(k){const p={};for(const f of k.params)p[f.name]=JSON.parse(JSON.stringify(f.default??""));return p}
+function addNode(k){if(!cur)return;const c=$("#canvas").getBoundingClientRect();let x=(c.width/2-view.x)/view.z-105,y=(c.height/2-view.y)/view.z-30;
+  const s=cur.nodes.find(n=>n.id==sel);if(s){x=s.pos[0]+270;y=s.pos[1]}
+  while(cur.nodes.some(n=>Math.abs(n.pos[0]-x)<40&&Math.abs(n.pos[1]-y)<40))y+=90;
+  let name=k.label,i=2;while(cur.nodes.some(n=>n.name==name))name=k.label+" "+i++;
+  const n={id:uid(),type:k.type,name,params:defaults(k),pos:[Math.round(x),Math.round(y)]};cur.nodes.push(n);
+  if(s&&k.inputs.length&&kmap[s.type].outputs.length){const out=kmap[s.type].outputs[0];if(!cur.edges.some(e=>e.from==s.id&&e.out==out))cur.edges.push({from:s.id,out,to:n.id,in:k.inputs[0]})}
+  sel=n.id;tab="settings";touch();draw();reveal(n)}
+function reveal(n){const c=$("#canvas").getBoundingClientRect();const x=n.pos[0]*view.z+view.x,y=n.pos[1]*view.z+view.y,w=230*view.z,h=110*view.z;
+  if(x+w>c.width)view.x-=x+w-c.width+30;if(x<0)view.x-=x-30;if(y+h>c.height)view.y-=y+h-c.height+30;if(y<0)view.y-=y-30;applyView()}
+function outs(n){const k=kmap[n.type];const o=[...k.outputs];if(n.on_error=="branch")o.push("error");return o}
+function nodeH(n){if(n.type=="note")return Math.min(260,Math.max(60,24+Math.ceil(String(n.params.text||"").length/30)*19+String(n.params.text||"").split("\n").length*8));return Math.max(58,22+Math.max(outs(n).length,kmap[n.type].inputs.length)*22)}
+function portY(n,i,count){const h=nodeH(n);return count==1?h/2:18+i*((h-36)/(count-1))}
+function stepOf(id){if(!lastRun)return null;const s=(lastRun.steps||[]).filter(s=>s.node==id);return s.length?s:null}
+function draw(){
+  if(!cur)return;drawTop();const world=$("#world");world.querySelectorAll(".node").forEach(n=>n.remove());
+  $("#empty").style.display=cur.nodes.length?"none":"flex";
+  for(const n of cur.nodes){const k=kmap[n.type];const st=stepOf(n.id);const bad=st&&st.some(s=>s.error&&!s.out);
+    const d=el("div","node"+(n.id==sel?" sel":"")+(n.disabled?" off":"")+(st?(bad?" err":" ok"):""));d.dataset.id=n.id;d.style.left=n.pos[0]+"px";d.style.top=n.pos[1]+"px";d.style.height=nodeH(n)+"px";
+    if(n.type=="note"){d.className="node note"+(n.id==sel?" sel":"");d.innerHTML=`<div class="tx">${esc(n.params.text||"")}</div>`;d.onmousedown=ev=>startDrag(ev,n);world.append(d);continue}
+    d.innerHTML=`<div class="hd"><b style="background:${COL[k.group]||"#888"}"></b><span>${esc(n.name)}</span></div><div class="ty">${esc(k.label)}</div>`;
+    if(n.pinned&&n.pinned.length)d.append(el("div","pin","pinned"));
+    if(st){const last=st[st.length-1];const total=Object.values(last.out||{}).reduce((a,b)=>a+b,0);d.append(el("div","badge",bad?"failed":(st.length>1?st.length+"× · ":"")+total+" item"+(total==1?"":"s")))}
+    k.inputs.forEach((p,i)=>{const e=el("div","port in");e.style.top=portY(n,i,k.inputs.length)-7+"px";e.dataset.port=p;e.dataset.node=n.id;d.append(e);if(k.inputs.length>1){const l=el("div","plabel",esc(p));l.style.left="12px";l.style.top=portY(n,i,k.inputs.length)-8+"px";d.append(l)}});
+    const o=outs(n);o.forEach((p,i)=>{const e=el("div","port out");e.style.top=portY(n,i,o.length)-7+"px";e.dataset.port=p;e.dataset.node=n.id;e.onmousedown=ev=>startEdge(ev,n,p);d.append(e);if(o.length>1||p!="main"){const l=el("div","plabel",esc(p));l.style.right="12px";l.style.top=portY(n,i,o.length)-8+"px";d.append(l)}});
+    d.onmousedown=ev=>startDrag(ev,n);world.append(d)}
+  drawEdges();drawPanel();applyView()}
+function portPos(id,port,isOut){const n=cur.nodes.find(n=>n.id==id);if(!n)return null;const list=isOut?outs(n):kmap[n.type].inputs;let i=list.indexOf(port);if(i<0)i=0;return[n.pos[0]+(isOut?210:0),n.pos[1]+portY(n,i,list.length)]}
+function curve(a,b){const dx=Math.max(50,Math.abs(b[0]-a[0])/2);return`M${a[0]},${a[1]} C${a[0]+dx},${a[1]} ${b[0]-dx},${b[1]} ${b[0]},${b[1]}`}
+function drawEdges(draft){const svg=$("#edges");svg.innerHTML="";
+  cur.edges.forEach((e,i)=>{const a=portPos(e.from,e.out||"main",true),b=portPos(e.to,e.in||"main",false);if(!a||!b)return;
+    const p=document.createElementNS("http://www.w3.org/2000/svg","path");p.setAttribute("d",curve(a,b));
+    const st=stepOf(e.from);if(st&&st.some(s=>s.out&&s.out[e.out||"main"]>0)&&stepOf(e.to))p.setAttribute("class","lit");
+    p.onclick=()=>{cur.edges.splice(i,1);touch();draw()};const t=document.createElementNS("http://www.w3.org/2000/svg","title");t.textContent="Click to remove this connection";p.append(t);svg.append(p)});
+  if(draft){const p=document.createElementNS("http://www.w3.org/2000/svg","path");p.setAttribute("d",curve(draft[0],draft[1]));p.setAttribute("class","draft");svg.append(p)}}
+function applyView(){$("#world").style.transform=`translate(${view.x}px,${view.y}px) scale(${view.z})`;$("#canvas").style.backgroundPosition=`${view.x}px ${view.y}px`;$("#canvas").style.backgroundSize=22*view.z+"px "+22*view.z+"px"}
+function zoomBy(f,cx,cy){const c=$("#canvas").getBoundingClientRect();cx=cx??c.width/2;cy=cy??c.height/2;const z=Math.min(2,Math.max(.3,view.z*f));view.x=cx-(cx-view.x)*(z/view.z);view.y=cy-(cy-view.y)*(z/view.z);view.z=z;applyView()}
+function fit(){if(!cur||!cur.nodes.length)return;const c=$("#canvas").getBoundingClientRect();const xs=cur.nodes.map(n=>n.pos[0]),ys=cur.nodes.map(n=>n.pos[1]);const w=Math.max(...xs)+210-Math.min(...xs),h=Math.max(...ys)+90-Math.min(...ys);
+  view.z=Math.min(1,Math.max(.3,Math.min((c.width-120)/w,(c.height-120)/h)));view.x=(c.width-w*view.z)/2-Math.min(...xs)*view.z;view.y=(c.height-h*view.z)/2-Math.min(...ys)*view.z;applyView()}
+function toWorld(ev){const c=$("#canvas").getBoundingClientRect();return[(ev.clientX-c.left-view.x)/view.z,(ev.clientY-c.top-view.y)/view.z]}
+function startDrag(ev,n){if(ev.target.classList.contains("port"))return;ev.stopPropagation();const s=toWorld(ev),o=[...n.pos];let moved=false;
+  const mv=e=>{const p=toWorld(e);n.pos=[Math.round(o[0]+p[0]-s[0]),Math.round(o[1]+p[1]-s[1])];moved=true;const d=document.querySelector(`.node[data-id="${n.id}"]`);d.style.left=n.pos[0]+"px";d.style.top=n.pos[1]+"px";drawEdges()};
+  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);if(moved)touch();if(sel!=n.id||!moved){sel=n.id;if(!moved)tab=stepOf(n.id)?tab:"settings";draw()}};
+  addEventListener("mousemove",mv);addEventListener("mouseup",up)}
+function startEdge(ev,n,port){ev.stopPropagation();ev.preventDefault();const a=portPos(n.id,port,true);
+  const mv=e=>drawEdges([a,toWorld(e)]);
+  const up=e=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);let t=document.elementFromPoint(e.clientX,e.clientY);let to=null,inp=null;
+    if(t&&t.classList.contains("port")&&t.classList.contains("in")){to=t.dataset.node;inp=t.dataset.port}else{const nd=t&&t.closest&&t.closest(".node");if(nd){to=nd.dataset.id;const k=kmap[cur.nodes.find(x=>x.id==to).type];if(!k.inputs.length)to=null;else{const used=cur.edges.filter(x=>x.to==to).map(x=>x.in);inp=k.inputs.find(p=>!used.includes(p))||k.inputs[0]}}}
+    if(to&&!cur.edges.some(x=>x.from==n.id&&x.out==port&&x.to==to&&x.in==inp)){cur.edges.push({from:n.id,out:port,to,in:inp});touch()}draw()};
+  addEventListener("mousemove",mv);addEventListener("mouseup",up)}
+$("#canvas").addEventListener("mousedown",ev=>{if(ev.target.closest(".node")||ev.target.closest("#zoom")||ev.target.closest("#runbar")||ev.target.tagName=="path")return;const s=[ev.clientX,ev.clientY],o=[view.x,view.y];let moved=false;
+  const mv=e=>{view.x=o[0]+e.clientX-s[0];view.y=o[1]+e.clientY-s[1];moved=true;applyView()};
+  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);if(!moved&&sel){sel=null;draw()}};
+  addEventListener("mousemove",mv);addEventListener("mouseup",up)});
+$("#canvas").addEventListener("wheel",ev=>{ev.preventDefault();const c=$("#canvas").getBoundingClientRect();zoomBy(ev.deltaY<0?1.1:.91,ev.clientX-c.left,ev.clientY-c.top)},{passive:false});
+addEventListener("keydown",ev=>{if((ev.key=="Delete"||ev.key=="Backspace")&&sel&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){removeNode(sel)}const typing=/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName),cm=ev.ctrlKey||ev.metaKey,key=ev.key.toLowerCase();
+  if(cm&&!typing&&key=="z"){ev.preventDefault();ev.shiftKey?redo():undo()}if(cm&&!typing&&key=="y"){ev.preventDefault();redo()}
+  if(cm&&!typing&&key=="c"&&sel&&!String(getSelection())){copyNode()}if(cm&&!typing&&key=="v"){pasteNode()}if(cm&&!typing&&key=="d"&&sel){ev.preventDefault();copyNode();pasteNode()}
+  if(cm&&key=="f"){ev.preventDefault();$("#find").focus();$("#find").select()}
+  if((ev.ctrlKey||ev.metaKey)&&ev.key=="s"){ev.preventDefault();save()}if((ev.ctrlKey||ev.metaKey)&&ev.key=="Enter"){ev.preventDefault();runNow()}});
+function removeNode(id){cur.nodes=cur.nodes.filter(n=>n.id!=id);cur.edges=cur.edges.filter(e=>e.from!=id&&e.to!=id);sel=null;touch();draw()}
+
+function shown(f,p){if(!f.show)return true;return Object.entries(f.show).every(([k,v])=>Array.isArray(v)?v.includes(p[k]):p[k]==v)}
+function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);if(!n){box.style.display="none";return}box.style.display="block";const k=kmap[n.type];const st=stepOf(n.id);
+  box.innerHTML=`<h3>${esc(k.label)}</h3><div class="about">${esc(k.about)}</div><div class="tabs"><div data-t="settings" class="${tab=="settings"?"on":""}">Settings</div><div data-t="output" class="${tab=="output"?"on":""}">Last result${st?"":" (none yet)"}</div><div data-t="more" class="${tab=="more"?"on":""}">If it fails</div></div><div id="pb"></div>`;
+  box.querySelectorAll(".tabs div").forEach(d=>d.onclick=()=>{tab=d.dataset.t;drawPanel()});const pb=$("#pb");
+  if(tab=="output"){const pinBox=el("div");pinBox.style.margin="0 0 10px";const pinned=n.pinned&&n.pinned.length;
+    const lastOut=st&&st[st.length-1].data?Object.values(st[st.length-1].data).find(a=>a.length):null;
+    const one=el("button",null,"&#9654; Run only this step");one.onclick=()=>runStep(n);pinBox.append(one," ");
+    if(pinned){const u=el("button",null,"Unpin test data");u.onclick=()=>{delete n.pinned;touch();draw()};pinBox.append(u,el("div","help","Pinned: when you press Run, this step is not run; it gives the "+n.pinned.length+" pinned item"+(n.pinned.length==1?"":"s")+" instead. Scheduled and webhook runs ignore the pin."))}
+    else if(lastOut){const b=el("button",null,"Pin this result as test data");b.onclick=()=>{n.pinned=JSON.parse(JSON.stringify(lastOut));touch();draw()};pinBox.append(b)}
+    pb.append(pinBox);
+    if(!st){pb.append(el("div","help","Run the workflow to see what this step gives."));return}
+    st.forEach((s,i)=>{pb.append(el("div","help",`${st.length>1?"Round "+(i+1)+": ":""}${s.items_in} in, took ${s.ms} ms${s.tries>1?", "+s.tries+" tries":""}${s.cut?" (only the first part is kept)":""}`));if(s.error){const pe=el("pre",null,esc(s.error));pe.style.borderColor="var(--bad)";pb.append(pe)}if(s.waiting)pb.append(el("div","help","This step is waiting. The run carries on by itself."));if(s.log){pb.append(el("label","f","What the code logged"));pb.append(el("pre",null,esc(s.log.join("\n"))))}
+      for(const[p,items]of Object.entries(s.data||{})){if(!items.length&&Object.keys(s.data).length>1)continue;pb.append(el("label","f",esc(p)+" · "+(s.out[p]||0)+" item"+(s.out[p]==1?"":"s")));pb.append(el("pre",null,esc(JSON.stringify(items,null,2))))}});return}
+  if(tab=="more"){pb.innerHTML=`<label class="f">If this step fails</label><select id="oe"><option value="stop">Stop the workflow (it fails)</option><option value="continue">Carry on, with the error as data</option><option value="branch">Go down a separate "error" path</option></select>
+    <label class="f">Try again this many times first</label><input id="rt" type="number" min="0" max="10" value="${n.retry?.times||0}"><label class="f">Wait between tries (seconds)</label><input id="rw" type="number" min="0" value="${(n.retry?.wait_ms??1000)/1000}">
+    <label class="f"><input type="checkbox" id="dis" ${n.disabled?"checked":""}> Skip this step (items pass straight through)</label><div style="margin-top:14px"><button class="danger" id="rm">Delete this step</button></div>`;
+    $("#oe").value=n.on_error||"stop";$("#oe").onchange=e=>{n.on_error=e.target.value;touch();draw()};
+    const r=()=>{n.retry={times:+$("#rt").value||0,wait_ms:Math.round((+$("#rw").value||0)*1000)};touch()};$("#rt").onchange=r;$("#rw").onchange=r;$("#dis").onchange=e=>{n.disabled=e.target.checked;touch();draw()};$("#rm").onclick=()=>removeNode(n.id);return}
+  const nm=el("div",null,`<label class="f">Name of this step</label><input id="nn" value="${esc(n.name)}">`);pb.append(nm);$("#nn").onchange=e=>{const v=e.target.value.trim()||k.label;if(cur.nodes.some(x=>x!=n&&x.name==v)){toast("Another step already has that name.",true);e.target.value=n.name;return}n.name=v;touch();draw()};
+  for(const f of k.params){if(!shown(f,n.params))continue;const w=el("div");w.append(el("label","f",esc(f.label)));let v=n.params[f.name]??f.default;let inp;
+    const set=val=>{n.params[f.name]=val;let again=k.params.some(o=>o.show&&f.name in o.show);for(const o of k.params){if(o.by==f.name&&o.options_by){n.params[o.name]=(o.options_by[val]||[""])[0];again=true}}
+      if(n.type=="app.call"&&(f.name=="app"||f.name=="op")){const d=k.params.find(o=>o.defaults_by);const fresh=d&&d.defaults_by[n.params.app+"/"+n.params.op];if(fresh)n.params[d.name]=JSON.parse(JSON.stringify(fresh));again=true}
+      touch();if(again)drawPanel()};
+    if(f.kind=="choice"){inp=el("select");const opts=f.options_by?(f.options_by[n.params[f.by]??k.params.find(o=>o.name==f.by).default]||[]):f.options;for(const o of opts)inp.append(new Option(o,o));if(!opts.includes(v)&&opts.length){v=opts[0];n.params[f.name]=v}inp.value=v;inp.onchange=()=>set(inp.value)}
+    else if(f.options_from=="plugins"){inp=el("select");inp.append(new Option(plugins.length?"(pick one)":"(no plug-ins yet: add one under Plug-ins and sharing)",""));for(const x of plugins)inp.append(new Option(x.label+" ("+x.name+")",x.name));if(v&&!plugins.some(x=>x.name==v))inp.append(new Option(v+" (missing)",v));inp.value=v||"";inp.onchange=()=>{const pl=plugins.find(x=>x.name==inp.value);if(pl&&pl.settings)n.params.settings=JSON.parse(JSON.stringify(pl.settings));set(inp.value);drawPanel()}}
+    else if(f.kind=="yes"){inp=el("input");inp.type="checkbox";inp.checked=!!v;inp.onchange=()=>set(inp.checked)}
+    else if(f.kind=="number"){inp=el("input");inp.value=v;inp.onchange=()=>set(inp.value!==""&&!isNaN(inp.value)?+inp.value:inp.value)}
+    else if(f.kind=="long"){inp=el("textarea");inp.value=v;inp.oninput=()=>set(inp.value);if(n.type=="note")inp.oninput=()=>{set(inp.value);const d=document.querySelector(`.node[data-id="${n.id}"]`);if(d){d.querySelector(".tx").textContent=inp.value;d.style.height=nodeH(n)+"px"}}}
+    else if(f.kind=="code"){inp=el("textarea","code");inp.spellcheck=false;inp.value=v;inp.oninput=()=>set(inp.value);inp.onkeydown=e=>{if(e.key=="Tab"){e.preventDefault();const a=inp.selectionStart;inp.value=inp.value.slice(0,a)+"  "+inp.value.slice(inp.selectionEnd);inp.selectionStart=inp.selectionEnd=a+2;set(inp.value)}}}
+    else if(f.kind=="json"){inp=el("textarea");inp.value=typeof v=="string"?v:JSON.stringify(v,null,2);inp.onchange=()=>{let t=inp.value;try{set(JSON.parse(t))}catch(e){set(t)}}}
+    else if(f.kind=="list"){inp=el("textarea");inp.value=Array.isArray(v)?v.join("\n"):v;inp.onchange=()=>set(inp.value.split("\n").filter(l=>l!==""))}
+    else if(f.kind=="credential"){inp=el("select");inp.append(new Option("(none)",""));for(const c of creds)if(!f.only||f.only.includes(c.kind))inp.append(new Option(c.name,c.name));if(v&&!creds.some(c=>c.name==v))inp.append(new Option(v+" (missing)",v));inp.value=v||"";inp.onchange=()=>set(inp.value)}
+    else if(f.kind=="workflow"){inp=el("select");inp.append(new Option("(pick one)",""));for(const x of wfs)if(x.id!=cur.id)inp.append(new Option(x.name,x.name));if(v&&!wfs.some(x=>x.name==v))inp.append(new Option(v,v));inp.value=v||"";inp.onchange=()=>set(inp.value)}
+    else if(f.kind=="fields"){inp=el("div");const rows=Array.isArray(v)?v:[];const redo=()=>{inp.innerHTML="";rows.forEach((r,i)=>{const row=el("div","frow");const a=el("input");a.placeholder="field";a.value=r.name??"";const b=el("input");b.placeholder="value or {{ expression }}";b.value=typeof r.value=="string"?r.value:JSON.stringify(r.value);const x=el("button","ghost","✕");
+        a.onchange=()=>{r.name=a.value;set(rows)};b.onchange=()=>{r.value=b.value;set(rows)};x.onclick=()=>{rows.splice(i,1);set(rows);redo()};row.append(a,b,x);inp.append(row)});const add=el("button",null,"+ Add a field");add.onclick=()=>{rows.push({name:"",value:""});set(rows);redo()};inp.append(add)};redo()}
+    else{inp=el("input");inp.value=v;inp.oninput=()=>set(inp.value)}
+    w.append(inp);const help=f.help_by?f.help_by[n.params.app??"Slack"]:f.help;if(help)w.append(el("div","help",esc(help)));pb.append(w)}
+  if(n.type=="mcp.call"||n.type=="craft.tool"){const b=el("button",null,"Find this server's tools");b.style.marginTop="10px";const out=el("div");b.onclick=()=>findTools(n,out,b);pb.append(b,out)}
+  if(n.type=="trigger.form")pb.append(el("div","help",`Form: <b>${location.origin}/form/${esc(n.params.path||"my-form")}</b><br>Works while the workflow is switched on. To try it while off (after Save), open <a style="color:var(--accent)" target="_blank" href="/form-test/${esc(n.params.path||"my-form")}">/form-test/${esc(n.params.path||"my-form")}</a>.`));
+  if(n.type=="note")return;
+  if(n.type=="trigger.webhook")pb.append(el("div","help",`Address: <b>${location.origin}/webhook/${esc(n.params.path||"my-hook")}</b><br>Works while the workflow is switched on. To try it while off, use /webhook-test/ in place of /webhook/.`));
+  pb.append(el("div","help",'<br>Tip: put <b>{{ $json.field }}</b> anywhere to use the data of the item coming in. <b>{{ $("Step name").json.field }}</b> reads another step.'))}
+
+async function runNow(){if(!cur)return;if(!(await save()))return;const b=$("#runbtn");b.disabled=true;const bar=$("#runbar");bar.style.display="block";bar.innerHTML="Running...";
+  try{const r=await api("POST","workflows/"+cur.id+"/run",{});await follow(r.run)}catch(e){fail(e);bar.style.display="none"}b.disabled=false}
+async function follow(id){const bar=$("#runbar");let run;for(;;){run=await api("GET","runs/"+id);lastRun=run;draw();if(!["running","queued"].includes(run.status))break;bar.style.display="block";bar.innerHTML=`Running... <button onclick="api('POST','runs/${id}/stop')">Stop</button>`;await new Promise(z=>setTimeout(z,350))}
+  showRunBar(run);if(sel)tab="output";draw();return run}
+async function runAgain(id){if(dirty&&!(await save()))return;try{const r=await api("POST","runs/"+id+"/again",{});if(r.note)toast(r.note);await follow(r.run)}catch(e){fail(e)}}
+async function runStep(n){try{cur.name=$("#name").value||cur.name;const run=await api("POST","workflows/"+cur.id+"/step",{workflow:cur,node:n.id});const mine=(run.steps||[]).filter(s=>s.node==n.id);
+    if(!lastRun)lastRun={id:run.id,status:run.status,steps:[],ms:run.ms};lastRun.steps=(lastRun.steps||[]).filter(s=>s.node!=n.id).concat(mine);tab="output";draw();toast(run.status=="success"?"This step ran alone, on what the steps before it gave last time.":(run.error||run.status),run.status!="success")}catch(e){fail(e)}}
+function showRunBar(run){const bar=$("#runbar");bar.style.display="block";bar.innerHTML=`<span class="st ${run.status}">${run.status=="success"?"Finished":run.status=="waiting"?"Waiting (it carries on by itself)":run.status}</span> in ${run.ms??0} ms · ${(run.steps||[]).length} steps${run.error?"<br>"+esc(run.error):""} ${run.status=="error"&&run.id?`<button onclick="runAgain('${run.id}')" title="Uses what the earlier steps gave in this run">Run again from the failed step</button><button onclick="explainRun('${run.id}')">&#10024; Explain</button>`:""}<button class="ghost" onclick="lastRun=null;this.parentNode.style.display='none';draw()">Clear</button>`}
+function closeModal(){$("#modal").style.display="none"}
+function modal(html){$("#mbody").innerHTML=html;$("#modal").style.display="flex"}
+async function showRuns(wid){try{const runs=await api("GET","runs?limit=100"+(wid?"&workflow="+wid:""));
+  modal(`<h3 style="margin-top:0">${wid?"Runs of "+esc(cur.name):"All runs"}</h3>${runs.length?"":"<div class='help'>Nothing has run yet.</div>"}<table><tr><th>When</th><th>Workflow</th><th>Started by</th><th>Result</th><th>Took</th><th>Steps</th><th></th></tr>${runs.map(r=>`<tr class="row" data-id="${r.id}" data-w="${r.workflow_id}"><td>${esc(new Date(r.started).toLocaleString())}</td><td>${esc(r.workflow_name)}</td><td>${esc(r.mode)}</td><td class="st ${r.status}">${esc(r.status)}${r.error?`<div class="help">${esc(r.error)}</div>`:""}</td><td>${r.ms??""} ms</td><td>${r.step_count}</td><td><button class="ghost" data-del="${r.id}">✕</button></td></tr>`).join("")}</table><div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  document.querySelectorAll("#mbody tr.row").forEach(tr=>tr.onclick=async ev=>{if(ev.target.dataset.del){await api("DELETE","runs/"+ev.target.dataset.del);showRuns(wid);return}try{if(!cur||cur.id!=tr.dataset.w)await openWf(tr.dataset.w);lastRun=await api("GET","runs/"+tr.dataset.id);closeModal();showRunBar(lastRun);tab="output";draw()}catch(e){fail(e)}})}catch(e){fail(e)}}
+async function showApprovals(){try{const all=await api("GET","approvals");const open=all.filter(a=>a.status=="waiting"),done=all.filter(a=>a.status!="waiting").slice(0,20);
+  modal(`<h3 style="margin-top:0">Approvals</h3><div class="help">Workflows that stopped to ask you. They carry on as soon as you answer, even if the computer was restarted in between.</div>${open.length?"":"<div class='help' style='margin:14px 0'>Nothing is waiting for you.</div>"}
+  ${open.map(a=>`<div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px"><b>${esc(a.title)}</b><div class="help">${esc(a.workflow_name)} · ${esc(a.step)} · asked ${esc(new Date(a.asked).toLocaleString())} · ${a.count} item${a.count==1?"":"s"}</div><pre>${esc(a.message)}</pre><div class="frow"><input placeholder="Note (optional)" data-note="${a.id}" style="width:100%"><button class="primary" data-ok="${a.id}">Approve</button><button class="danger" data-no="${a.id}">Decline</button></div></div>`).join("")}
+  ${done.length?`<h4>Answered</h4><table>${done.map(a=>`<tr><td>${esc(a.title)}</td><td>${esc(a.workflow_name)}</td><td class="st ${a.status=="approved"?"success":"stopped"}">${esc(a.status)}</td><td class="help">${esc(a.note||"")}</td></tr>`).join("")}</table>`:""}
+  <div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  const answer=async(id,approve)=>{try{await api("POST","approvals/"+id,{approve,note:document.querySelector(`[data-note="${id}"]`).value});toast(approve?"Approved. The run carries on.":"Declined.");status();showApprovals()}catch(e){fail(e)}};
+  document.querySelectorAll("#mbody [data-ok]").forEach(b=>b.onclick=()=>answer(b.dataset.ok,true));document.querySelectorAll("#mbody [data-no]").forEach(b=>b.onclick=()=>answer(b.dataset.no,false))}catch(e){fail(e)}}
+async function showHistory(){if(!cur)return;try{const h=await api("GET","workflows/"+cur.id+"/history");
+  modal(`<h3 style="margin-top:0">Earlier versions of '${esc(cur.name)}'</h3><div class="help">Every save that changed the steps keeps the version before it (the last 50). Bringing one back keeps today's version in this list too.</div>${h.length?"":"<div class='help' style='margin:14px 0'>No earlier versions yet.</div>"}
+  <table>${h.map(v=>`<tr><td>${esc(new Date(v.saved).toLocaleString())}</td><td>${esc(v.name)}</td><td>${v.steps} steps</td><td style="text-align:right"><button data-v="${v.version}">Bring back</button></td></tr>`).join("")}</table><div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  document.querySelectorAll("#mbody [data-v]").forEach(b=>b.onclick=async()=>{try{if(dirty)await save();cur=await api("POST","workflows/"+cur.id+"/history/"+b.dataset.v+"/restore",{});sel=null;lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();closeModal();draw();fit();loadList();toast("That version is back.")}catch(e){fail(e)}})}catch(e){fail(e)}}
+async function explainRun(id){modal(`<h3 style="margin-top:0">Why did it fail?</h3><div id="ex" class="help">Asking the AI on this computer...</div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button><button class="primary" id="exf" style="display:none">&#10024; Apply the fix</button></div>`);
+  try{const r=await api("POST","runs/"+id+"/explain",{});$("#ex").innerHTML=`<pre style="font-family:inherit;font-size:14px">${esc(r.explanation)}</pre>`;if(r.fix){const b=$("#exf");b.style.display="";b.onclick=()=>{cur.nodes=r.fix.nodes;cur.edges=r.fix.edges;touch();closeModal();draw();toast("The fix is on the canvas, not saved yet. Look it over, then Run.")}}}catch(e){$("#ex").textContent=e.message;$("#ex").style.color="var(--bad)"}}
+async function loadCreds(){try{const c=await api("GET","credentials");creds=c.saved;loadCreds.kinds=c.kinds}catch(e){}}
+async function showSignins(edit){await loadCreds();const kinds=loadCreds.kinds;const ed=creds.find(c=>c.name==edit);
+  modal(`<h3 style="margin-top:0">Connections</h3><div class="help">Everything Joy Flow can sign in to or talk to: web services (APIs), OAuth accounts, AI services and MCP tool servers. Secrets are sealed on this computer, never shown again, and blanked out of the run history.</div>
+  <table><tr><th>Name</th><th>Kind</th><th>Details</th><th></th></tr>${creds.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc((kinds.find(k=>k.kind==c.kind)||{}).label||c.kind)}</td><td class="help">${esc(Object.entries(c.shown||{}).filter(([k,v])=>v).map(([k,v])=>k+": "+String(v).split("\n").join(" ")).join(" · ").slice(0,90))}</td><td style="white-space:nowrap"><button class="ghost" data-test="${esc(c.name)}">Test</button><button class="ghost" data-edit="${esc(c.name)}">Edit</button><button class="ghost" data-del="${esc(c.name)}">Remove</button></td></tr>`).join("")}</table>
+  <h4>${ed?"Edit '"+esc(ed.name)+"'":"Add a connection"}</h4><div class="frow"><input id="cn" placeholder="Name, e.g. My shop API" value="${esc(ed?ed.name:"")}" ${ed?"readonly":""}><select id="ck" ${ed?"disabled":""}>${kinds.map(k=>`<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div><div id="ch" class="help"></div><div id="cf"></div><div id="ct" class="help"></div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button>${ed?'<button onclick="showSignins()">Cancel edit</button>':""}<button class="primary" id="cs">Save connection</button></div>`);
+  if(ed)$("#ck").value=ed.kind;
+  const SECRET=["token","password","value","client_secret","refresh_token","env"],LONG=["args","env","headers"];
+  const fields=()=>{const k=kinds.find(k=>k.kind==$("#ck").value);$("#ch").textContent=k.help||"";const sh=(ed&&ed.shown)||{};
+    $("#cf").innerHTML=k.fields.length?k.fields.map(f=>`<label class="f">${esc(f.replace(/_/g," "))}${ed&&SECRET.includes(f)?" (leave empty to keep the saved one)":""}</label>${f=="auth"?`<select data-f="auth">${["bearer","basic","header","query","none"].map(o=>`<option ${sh.auth==o?"selected":""}>${o}</option>`).join("")}</select>`:LONG.includes(f)?`<textarea data-f="${f}">${esc(sh[f]||"")}</textarea>`:`<input data-f="${f}" type="${SECRET.includes(f)?"password":"text"}" value="${esc(sh[f]||"")}">`}`).join(""):`<label class="f">Fields as JSON</label><textarea id="cj">{"key": ""}</textarea>`};$("#ck").onchange=fields;fields();
+  document.querySelectorAll("#mbody [data-del]").forEach(b=>b.onclick=async()=>{if(confirm("Remove '"+b.dataset.del+"'?")){await api("DELETE","credentials/"+encodeURIComponent(b.dataset.del));showSignins()}});
+  document.querySelectorAll("#mbody [data-edit]").forEach(b=>b.onclick=()=>showSignins(b.dataset.edit));
+  document.querySelectorAll("#mbody [data-test]").forEach(b=>b.onclick=async()=>{b.textContent="Testing...";try{const r=await api("POST","credentials/"+encodeURIComponent(b.dataset.test)+"/test",{});$("#ct").textContent=b.dataset.test+": "+r.result;$("#ct").style.color=r.ok?"var(--ok)":"var(--bad)"}catch(e){$("#ct").textContent=e.message;$("#ct").style.color="var(--bad)"}b.textContent="Test"});
+  $("#cs").onclick=async()=>{try{let data={};if($("#cj"))data=JSON.parse($("#cj").value);else document.querySelectorAll("#cf [data-f]").forEach(i=>data[i.dataset.f]=i.value);await api("POST","credentials",{name:$("#cn").value,kind:$("#ck").value,data});toast("Saved.");showSignins();drawPanel()}catch(e){fail(e)}}}
+async function findTools(n,out,b){b.disabled=true;b.textContent="Asking the server...";out.innerHTML="";try{const r=await api("POST","mcp/tools",{type:n.type,params:n.params});const tools=r.tools||[];out.append(el("div","help",tools.length+" tool"+(tools.length==1?"":"s")+". Click one to use it."));
+    for(const t of tools){const d=el("div","kind",`<b style="background:var(--ai)"></b><span><b style="all:unset;font-weight:600">${esc(t.name)}</b><div class="help">${esc((t.about||"").slice(0,160))}</div></span>`);d.style.alignItems="flex-start";
+      d.onclick=()=>{n.params.tool=t.name;const a={};for(const[k,v]of Object.entries(t.settings||{}))if((t.required||[]).includes(k)||Object.keys(t.settings).length<=6)a[k]=v.default??(v.type=="number"||v.type=="integer"?0:v.type=="boolean"?false:v.type=="array"?[]:v.type=="object"?{}:"");n.params.arguments=a;touch();drawPanel();toast("Tool set. Fill in its settings above.")};out.append(d)}}catch(e){const d=el("div","help",esc(e.message));d.style.color="var(--bad)";out.append(d)}b.disabled=false;b.textContent="Find this server's tools"}
+const EXAMPLES=["Every weekday at 8:00 get https://example.com/news.json and notify me with the headline","When a file is added to ~/Downloads, if its name ends with .pdf move it to ~/Documents/PDFs","When the web address feedback is called, sort the message into complaint, question or praise with AI and notify me about complaints","Every hour call https://status.example.com/api and if status is not ok, notify me and add a line to ~/outages.log"];
+async function describe(change){if(change&&!cur)return;await loadCreds();const ais=creds.filter(c=>c.kind=="ai");
+  modal(`<h3 style="margin-top:0">${change?"Change '"+esc(cur.name)+"' with words":"Describe the workflow you want"}</h3><div class="help">${change?"Say what should be different. Steps you don't mention stay.":"Say what should happen and when, in your own words. The AI draws the steps; you look them over before anything runs."}</div>
+  <textarea id="dt" style="min-height:110px;margin-top:10px;font-family:inherit;font-size:14px" placeholder="${change?"For example: also save the result to ~/log.txt":"For example: every morning at 7 get the weather and notify me"}"></textarea>
+  ${change?"":`<div class="help" style="margin-top:8px">Ideas (click one):</div>${EXAMPLES.map((e,i)=>`<div class="kind" data-ex="${i}"><b style="background:var(--ai)"></b><span>${esc(e)}</span></div>`).join("")}`}
+  <label class="f">AI to use</label><select id="da"><option value="">This computer (Joy Engine, private)</option>${ais.map(c=>`<option>${esc(c.name)}</option>`).join("")}</select>
+  <div id="ds" class="help" style="margin-top:8px"></div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button><button class="primary" id="dg">&#10024; Build it</button></div>`);
+  document.querySelectorAll("#mbody [data-ex]").forEach(d=>d.onclick=()=>$("#dt").value=EXAMPLES[+d.dataset.ex]);$("#dt").focus();
+  $("#dg").onclick=async()=>{const text=$("#dt").value.trim();if(!text)return;const b=$("#dg");b.disabled=true;const t0=Date.now();const tick=setInterval(()=>{$("#ds").style.color="";$("#ds").textContent="Thinking... "+Math.round((Date.now()-t0)/1000)+" s (a model on this computer can take a minute or two)"},500);
+    try{if(change)cur.name=$("#name").value||cur.name;const r=await api("POST","build",{text,ai:$("#da").value,current:change?cur:undefined});const w=r.workflow;
+      if(change){cur.nodes=w.nodes;cur.edges=w.edges;if(w.name)cur.name=w.name;touch()}else{await leave();cur=await api("POST","workflows",w);dirty=false;$("#dirty").textContent="";await loadList()}
+      sel=null;lastRun=null;closeModal();draw();fit();toast((change?"Changed":"Built")+" in "+Math.round((Date.now()-t0)/1000)+" s. Look it over, then Run."+((r.notes||[]).length?" Notes: "+r.notes.join("; "):""))}
+    catch(e){$("#ds").textContent=e.message;$("#ds").style.color="var(--bad)"}clearInterval(tick);b.disabled=false}}
+function showSettings(){const s=cur.settings||{};const a=s.allow||{};const lines=v=>Array.isArray(v)?v.join("\n"):(v||"");
+  modal(`<h3 style="margin-top:0">Settings of this workflow</h3>
+  <label class="f">Stop a run after this many seconds (0 = no limit)</label><input id="s1" type="number" value="${s.timeout_s||0}">
+  <label class="f">Keep this many runs in the history</label><input id="s2" type="number" value="${s.keep_runs||200}">
+  <label class="f">Most steps in one run (guards against endless loops)</label><input id="s3" type="number" value="${s.max_steps||5000}">
+  <label class="f"><input type="checkbox" id="s4" ${s.one_at_a_time?"checked":""}> Skip a scheduled start while an earlier run is still going</label>
+  <h4 style="margin:16px 0 0;padding:0">What this workflow may touch</h4>
+  ${cur.from?`<div class="help">This workflow came in a package signed by <b>${esc(cur.from.signed_by||"someone")}</b>${cur.from.mine?" (this computer)":cur.from.known?" (a signer you know)":" (not a signer this computer knows)"}.</div>`:""}
+  <label class="f"><input type="checkbox" id="a0" ${a.on?"checked":""}> Hold this workflow to the list below</label><div class="help">Off: its steps may use anything Joy Flow may use. On: a step that reaches for anything not listed fails with a plain message. Workflows that come from elsewhere start with this on.</div>
+  <div id="ab"><label class="f">Folders (one per line; add "(read only)" after one to forbid changes)</label><textarea id="a1">${esc(lines(a.folders))}</textarea>
+  <label class="f">Programs it may run</label><textarea id="a2">${esc(lines(a.programs))}</textarea>
+  <label class="f">Web hosts it may reach (like api.example.com or *.example.com)</label><textarea id="a3">${esc(lines(a.hosts))}</textarea>
+  <label class="f"><input type="checkbox" id="a4" ${a.ai?"checked":""}> It may use AI</label>
+  <div style="margin-top:8px"><button id="a5">Fill in from the steps</button></div></div>
+  <div style="margin-top:12px;text-align:right"><button class="primary" id="ss">Done</button></div>`);
+  const L=id=>$(id).value.split("\n").map(l=>l.trim()).filter(l=>l);
+  $("#a5").onclick=async()=>{try{const nd=await api("POST","needs",cur);$("#a1").value=nd.folders.join("\n");$("#a2").value=nd.programs.join("\n");$("#a3").value=nd.hosts.join("\n");$("#a4").checked=nd.ai;$("#a0").checked=true}catch(e){fail(e)}};
+  $("#ss").onclick=()=>{cur.settings={timeout_s:+$("#s1").value||0,keep_runs:+$("#s2").value||200,max_steps:+$("#s3").value||5000,one_at_a_time:$("#s4").checked,allow:{on:$("#a0").checked,folders:L("#a1"),programs:L("#a2"),hosts:L("#a3"),ai:$("#a4").checked}};touch();closeModal()}}
+let plugins=[];async function loadPlugins(){try{plugins=await api("GET","plugins")}catch(e){plugins=[]}}
+async function showTemplates(){const ts=await api("GET","templates");const groups=[...new Set(ts.map(t=>t.group))];
+  modal(`<h3 style="margin-top:0">Start from a template</h3><div class="help">Each is a working workflow to change to your needs. It arrives switched off.</div>${groups.map(g=>`<h4 style="padding:0;margin:14px 0 4px">${esc(g)}</h4>`+ts.filter(t=>t.group==g).map(t=>`<div class="kind" data-tpl="${esc(t.id)}" style="align-items:flex-start"><b style="background:var(--accent)"></b><span><b style="all:unset;font-weight:600">${esc(t.name)}</b> <span class="help">${t.steps} steps</span><div class="help">${esc(t.about)}</div></span></div>`).join("")).join("")}<div style="text-align:right;margin-top:10px"><button onclick="closeModal()">Close</button></div>`);
+  document.querySelectorAll("#mbody [data-tpl]").forEach(d=>d.onclick=async()=>{try{await leave();const w=await api("POST","templates/"+d.dataset.tpl+"/use",{});await loadList();await openWf(w.id);closeModal();toast("Made from the template. Change what you need, then switch it on.")}catch(e){fail(e)}})}
+async function showMore(){const[pl,sh,tr]=await Promise.all([api("GET","plugins"),api("GET","share"),api("GET","trust")]);plugins=pl;
+  modal(`<h3 style="margin-top:0">Plug-ins and sharing</h3>
+  <h4 style="padding:0;margin:8px 0 4px">Plug-in steps</h4><div class="help">A plug-in is a step someone else made, as one .wasm file. It runs in a closed box: it gets the items and can touch nothing else on this computer.</div>
+  ${pl.map(x=>`<div class="frow" style="align-items:center"><span style="flex:1"><b>${esc(x.label)}</b> <span class="help">${esc(x.name)}.wasm${x.problem?" · "+esc(x.problem):x.about?" · "+esc(x.about):""}</span></span><button data-pdel="${esc(x.name)}" class="ghost">Remove</button></div>`).join("")||'<div class="help">None yet.</div>'}
+  <div style="margin-top:6px"><button id="pa">Add a plug-in file</button><input type="file" id="pf" accept=".wasm" style="display:none"></div>
+  <h4 style="padding:0;margin:18px 0 4px">Signed packages</h4><div class="help">Packages you export are signed as:</div>
+  <div class="frow"><input id="tn" value="${esc(tr.name)}"><button id="ts">Save name</button></div><div class="help">Your signer's key (give it to people who should know your packages): <code style="user-select:all">${esc(tr.key)}</code></div>
+  <label class="f">Signers this computer knows</label>${tr.trusted.map(t=>`<div class="frow" style="align-items:center"><span style="flex:1"><b>${esc(t.name)}</b> <span class="help">${esc(t.key.slice(0,16))}...</span></span><button class="ghost" data-tdel="${esc(t.key)}">Forget</button></div>`).join("")||'<div class="help">None yet.</div>'}
+  <div class="frow"><input id="tk" placeholder="A signer's key"><input id="tw" placeholder="Who they are"><button id="ta">Remember</button></div>
+  <h4 style="padding:0;margin:18px 0 4px">Other computers</h4><div class="help">Let other computers that run Joy Flow send work here with the "Run on another computer" step. They reach only the sharing address, and only with the password below; the editor stays on this computer.</div>
+  <label class="f"><input type="checkbox" id="h1" ${sh.on?"checked":""}> Share this computer's workflows</label>
+  <label class="f"><input type="checkbox" id="h2" ${sh.steps?"checked":""}> Also let them run single steps here (anything a step can do, so only for computers you fully trust)</label>
+  ${sh.on?`<div class="help">Address for the other computer's connection: <b>http://THIS-COMPUTER'S-ADDRESS:${location.port||80}</b><br>Sharing password: <code style="user-select:all">${esc(sh.token)}</code></div>`:""}
+  <div style="margin-top:6px"><button id="h3">Save sharing</button> ${sh.on?'<button id="h4">New password</button>':""}</div><div class="help">Switching sharing on or off takes effect the next time Joy Flow starts.</div>
+  <div style="text-align:right;margin-top:12px"><button onclick="closeModal()">Close</button></div>`);
+  $("#pa").onclick=()=>$("#pf").click();$("#pf").onchange=async()=>{try{const f=$("#pf").files[0];const b=new Uint8Array(await f.arrayBuffer());let t="";for(let i=0;i<b.length;i+=0x8000)t+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));await api("POST","plugins",{name:f.name.replace(/\.wasm$/,""),wasm:btoa(t)});toast("Plug-in added.");showMore()}catch(e){fail(e)}};
+  document.querySelectorAll("#mbody [data-pdel]").forEach(b=>b.onclick=async()=>{if(confirm("Remove the plug-in '"+b.dataset.pdel+"'?")){await api("DELETE","plugins/"+encodeURIComponent(b.dataset.pdel));showMore()}});
+  $("#ts").onclick=async()=>{try{await api("POST","trust",{me:$("#tn").value});toast("Saved.")}catch(e){fail(e)}};
+  $("#ta").onclick=async()=>{try{await api("POST","trust",{key:$("#tk").value.trim(),name:$("#tw").value.trim()||"Someone I know"});showMore()}catch(e){fail(e)}};
+  document.querySelectorAll("#mbody [data-tdel]").forEach(b=>b.onclick=async()=>{await api("POST","trust",{key:b.dataset.tdel,name:""});showMore()});
+  const sv=async fresh=>{try{await api("PUT","share",{on:$("#h1").checked,steps:$("#h2").checked,new_token:fresh});showMore()}catch(e){fail(e)}};$("#h3").onclick=()=>sv(false);if($("#h4"))$("#h4").onclick=()=>sv(true)}
+addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=""}});
+loadCreds().then(loadPlugins).then(boot).catch(fail);
+</script>
+</body>
+</html>

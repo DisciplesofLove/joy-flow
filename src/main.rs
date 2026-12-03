@@ -1,0 +1,334 @@
+//! Joy Flow: the workflow engine of Joy OS. See the README beside this crate.
+//!
+//!   joyflow serve [--port N] [--open]   the engine, with the editor at http://127.0.0.1:5670/
+//!   joyflow run WORKFLOW [--data JSON]  run a workflow now (a file, a name or an id); prints the result
+//!   joyflow list                        the saved workflows
+//!   joyflow runs [WORKFLOW]             the latest runs
+//!   joyflow show RUN                    one run, step by step
+//!   joyflow import FILE                 save a workflow file, a signed package or an n8n export (it arrives switched off)
+//!   joyflow export WORKFLOW             print a workflow
+//!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
+//!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
+//!   joyflow templates [ID]              the ready-made workflows; with an id, saves one
+//!   joyflow plugin [add FILE.wasm | remove NAME]          plug-in steps
+//!   joyflow share [on [--steps] | off | new-password]     let other computers run workflows here
+//!   joyflow on|off WORKFLOW             switch a workflow on or off
+//!   joyflow steps                       the kinds of step
+//!   joyflow signin list | set NAME KIND field=value... | remove NAME
+//!   joyflow build 'WORDS' [--save]      make a workflow from plain words (uses the AI)
+//!   joyflow mcp                         Joy Flow as an MCP tool server
+//!   joyflow eval 'EXPRESSION' [JSON]    try an expression against an item
+mod agent;
+mod apps;
+mod browser;
+mod code;
+mod build;
+mod clock;
+mod creds;
+mod engine;
+mod expr;
+mod http;
+mod mail;
+mod n8n;
+mod net;
+mod mcpserver;
+mod nodes;
+mod pack;
+mod peer;
+mod perms;
+mod plugin;
+mod pg;
+mod sched;
+mod store;
+mod templates;
+mod watch;
+#[cfg(test)]
+mod tests;
+
+use serde_json::{json, Value};
+use std::process::exit;
+
+pub const PORT: u16 = 5670;
+
+#[cfg(test)]
+pub struct TestHome(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>, pub std::path::PathBuf);
+
+/// Tests share the process's settings, so each takes the data folder in turn.
+#[cfg(test)]
+pub fn test_home(name: &str) -> TestHome {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("joyflow-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("JOYFLOW_HOME", &dir);
+    TestHome(g, dir)
+}
+
+fn find(which: &str) -> Result<Value, String> {
+    if std::path::Path::new(which).is_file() {
+        let w = store::read_json(std::path::Path::new(which)).ok_or_else(|| format!("{which} is not a workflow file (not valid JSON)"))?;
+        return Ok(w);
+    }
+    store::workflow(which).or_else(|| store::workflows().into_iter().find(|w| w["name"] == which)).ok_or_else(|| format!("there is no workflow '{which}'"))
+}
+
+fn port(args: &[String]) -> u16 {
+    args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()).or_else(|| std::env::var("JOYFLOW_PORT").ok().and_then(|p| p.parse().ok())).unwrap_or(PORT)
+}
+
+fn real_main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |i: usize| args.get(i).cloned().ok_or_else(|| "something is missing; run `joyflow` alone for help".to_string());
+    match args.first().map(|s| s.as_str()).unwrap_or("help") {
+        "serve" => http::serve(port(&args), args.iter().any(|a| a == "--open")),
+        "run" => {
+            let mut wf = find(&arg(1)?)?;
+            if wf["id"].as_str().map(|i| !store::safe_id(i)).unwrap_or(true) {
+                wf["id"] = json!("cli");
+            }
+            let data = match args.iter().position(|a| a == "--data").and_then(|i| args.get(i + 1)) {
+                Some(d) => match serde_json::from_str::<Value>(d).map_err(|e| format!("--data is not valid JSON: {e}"))? {
+                    Value::Array(a) => a,
+                    o => vec![o],
+                },
+                None => vec![],
+            };
+            let trigger = args.iter().position(|a| a == "--from").and_then(|i| args.get(i + 1)).cloned();
+            let (record, result) = engine::run(engine::Start { workflow: wf, trigger, mode: "manual".into(), data, respond: None, depth: 0 , resume: None }, store::new_id("r"), Default::default());
+            if args.iter().any(|a| a == "--steps") {
+                for s in record["steps"].as_array().into_iter().flatten() {
+                    eprintln!("{:>6} ms  {:<28} in {:<4} out {}{}", s["ms"], expr::text(&s["name"]), s["items_in"], s["out"], if s["error"].is_null() { String::new() } else { format!("  ERROR {}", s["error"]) });
+                }
+            }
+            match result {
+                Ok(items) => {
+                    println!("{}", serde_json::to_string_pretty(&Value::Array(items)).unwrap_or_default());
+                    Ok(())
+                }
+                Err(e) => Err(format!("the run failed: {e} (run {})", expr::text(&record["id"]))),
+            }
+        }
+        "list" => {
+            for w in store::workflows() {
+                println!("{:<24} {:<4} {:>3} steps  {}", expr::text(&w["id"]), if w["active"] == true { "on" } else { "off" }, w["nodes"].as_array().map(|n| n.len()).unwrap_or(0), expr::text(&w["name"]));
+            }
+            Ok(())
+        }
+        "runs" => {
+            let wid = match args.get(1) {
+                Some(w) => expr::text(&find(w)?["id"]),
+                None => String::new(),
+            };
+            for r in store::runs(&wid, 30) {
+                println!("{:<24} {:<11} {:<9} {:>7} ms  {}  {}{}", expr::text(&r["id"]), expr::text(&r["status"]), expr::text(&r["mode"]), r["ms"], expr::text(&r["started"]), expr::text(&r["workflow_name"]), if r["error"].is_null() { String::new() } else { format!("  [{}]", expr::text(&r["error"])) });
+            }
+            Ok(())
+        }
+        "show" => {
+            println!("{}", serde_json::to_string_pretty(&store::find_run(&arg(1)?).ok_or("there is no such run")?).unwrap_or_default());
+            Ok(())
+        }
+        "import" => {
+            let mut w = store::read_json(std::path::Path::new(&arg(1)?)).ok_or("that file is not a workflow (not valid JSON)")?;
+            if pack::looks_like(&w) {
+                let (ours, from) = pack::open(&w)?;
+                w = ours;
+                eprintln!("a signed package, {} '{}'; nothing was changed since it was signed", if from["known"] == true { "from a signer you know:" } else { "from someone this computer doesn't know yet, who calls themself" }, expr::text(&from["signed_by"]));
+                eprintln!("  signer's key: {}", expr::text(&from["key"]));
+            } else if w["settings"]["allow"]["on"] != true && !n8n::looks_like(&w) {
+                w["settings"]["allow"] = perms::needs(&w);
+            }
+            if n8n::looks_like(&w) {
+                let (ours, remarks) = n8n::convert(&w)?;
+                w = ours;
+                w["settings"]["allow"] = perms::needs(&w);
+                eprintln!("this is an n8n workflow; it was turned into a Joy Flow one");
+                for r in remarks {
+                    eprintln!("  note: {r}");
+                }
+            }
+            w["id"] = Value::Null;
+            w["active"] = json!(false);
+            let w = store::save_workflow(w)?;
+            println!("saved '{}' as {} (switched off)", expr::text(&w["name"]), expr::text(&w["id"]));
+            Ok(())
+        }
+        "pack" => {
+            let pkg = serde_json::to_string_pretty(&pack::pack(&find(&arg(1)?)?)?).unwrap_or_default();
+            match args.get(2) {
+                Some(file) => {
+                    std::fs::write(file, pkg).map_err(|e| format!("can't write {file}: {e}"))?;
+                    println!("signed and written to {file}");
+                }
+                None => println!("{pkg}"),
+            }
+            Ok(())
+        }
+        "trust" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("add") => pack::trust(&arg(2)?, &args[3..].join(" "))?,
+                Some("remove") => pack::trust(&arg(2)?, "")?,
+                Some("me") => pack::set_name(&args[2..].join(" "))?,
+                _ => {}
+            }
+            let who = pack::who()?;
+            println!("this computer signs as '{}' with the key {}", expr::text(&who["name"]), expr::text(&who["key"]));
+            for t in who["trusted"].as_array().into_iter().flatten() {
+                println!("  knows {}  {}", expr::text(&t["key"]), expr::text(&t["name"]));
+            }
+            Ok(())
+        }
+        "plugin" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("add") => {
+                    let file = arg(2)?;
+                    let name = std::path::Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    let added = plugin::add(&name, &std::fs::read(&file).map_err(|e| format!("can't read {file}: {e}"))?)?;
+                    println!("added the plug-in '{}'", expr::text(&added["name"]));
+                }
+                Some("remove") => println!("{}", if plugin::remove(&arg(2)?) { "removed" } else { "there is no such plug-in" }),
+                _ => {
+                    for p in plugin::list() {
+                        println!("{:<20} {}  {}", expr::text(&p["name"]), expr::text(&p["label"]), if p["problem"].is_null() { expr::text(&p["about"]) } else { format!("PROBLEM: {}", expr::text(&p["problem"])) });
+                    }
+                }
+            }
+            Ok(())
+        }
+        "share" => {
+            let now = peer::settings();
+            let s = match args.get(1).map(|s| s.as_str()) {
+                Some("on") => peer::save(true, args.iter().any(|a| a == "--steps"), false)?,
+                Some("off") => peer::save(false, false, false)?,
+                Some("new-password") => peer::save(now["on"] == true, now["steps"] == true, true)?,
+                _ => now,
+            };
+            if s["on"] == true {
+                println!("sharing is on (restart `joyflow serve` if it was off before)\n  other computers use this computer's address with port {PORT} and the password {}\n  they may run {}", expr::text(&s["token"]), if s["steps"] == true { "workflows and single steps" } else { "workflows only" });
+            } else {
+                println!("sharing is off");
+            }
+            Ok(())
+        }
+        "templates" => {
+            match args.get(1) {
+                Some(id) => {
+                    let w = store::save_workflow(templates::workflow(id)?)?;
+                    println!("saved '{}' as {} (switched off)", expr::text(&w["name"]), expr::text(&w["id"]));
+                }
+                None => {
+                    for t in templates::list() {
+                        println!("{:<16} {:<9} {}", expr::text(&t["id"]), expr::text(&t["group"]), expr::text(&t["about"]));
+                    }
+                }
+            }
+            Ok(())
+        }
+        "export" => {
+            println!("{}", serde_json::to_string_pretty(&find(&arg(1)?)?).unwrap_or_default());
+            Ok(())
+        }
+        s @ ("on" | "off") => {
+            let mut w = find(&arg(1)?)?;
+            w["active"] = json!(s == "on");
+            let w = store::save_workflow(w)?;
+            // A running engine reads the list again within 15 seconds.
+            println!("'{}' is {s}", expr::text(&w["name"]));
+            Ok(())
+        }
+        "steps" => {
+            for k in nodes::kinds() {
+                println!("{:<8} {:<18} {:<32} {}", k.group, k.ty, k.label, k.about);
+            }
+            Ok(())
+        }
+        "signin" => match arg(1)?.as_str() {
+            "list" => {
+                for c in creds::list().as_array().into_iter().flatten() {
+                    println!("{:<24} {:<8} fields: {}", expr::text(&c["name"]), expr::text(&c["kind"]), c["fields"]);
+                }
+                Ok(())
+            }
+            "set" => {
+                let data: serde_json::Map<String, Value> = args[4.min(args.len())..].iter().filter_map(|a| a.split_once('=')).map(|(k, v)| (k.to_string(), json!(v))).collect();
+                creds::save(&arg(2)?, &arg(3)?, &Value::Object(data))
+            }
+            "remove" => creds::delete(&arg(2)?).then_some(()).ok_or("there is no such sign-in".into()),
+            _ => Err("use: joyflow signin list | set NAME KIND field=value... | remove NAME".into()),
+        },
+        "mcp" => mcpserver::serve(),
+        "build" => {
+            let current = match args.iter().position(|a| a == "--change").and_then(|i| args.get(i + 1)) {
+                Some(w) => Some(find(w)?),
+                None => None,
+            };
+            let ai = args.iter().position(|a| a == "--ai").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+            let built = build::build(&arg(1)?, current.as_ref(), &ai)?;
+            for n in built["notes"].as_array().into_iter().flatten() {
+                eprintln!("note: {}", expr::text(n));
+            }
+            if args.iter().any(|a| a == "--save") {
+                let mut w = built["workflow"].clone();
+                w["active"] = json!(false);
+                let w = store::save_workflow(w)?;
+                eprintln!("saved '{}' as {} (switched off)", expr::text(&w["name"]), expr::text(&w["id"]));
+            }
+            if args.iter().any(|a| a == "--short") {
+                println!("{}", serde_json::to_string_pretty(&build::simplify(&built["workflow"])).unwrap_or_default());
+            } else {
+                println!("{}", serde_json::to_string_pretty(&built["workflow"]).unwrap_or_default());
+            }
+            eprintln!("built in {} tr{} by {}", built["tries"], if built["tries"] == 1 { "y" } else { "ies" }, built["ai"]["model"]);
+            Ok(())
+        }
+        "eval" => {
+            struct S(Value);
+            impl expr::Scope for S {
+                fn var(&self, n: &str) -> Value {
+                    if n == "json" {
+                        self.0.clone()
+                    } else {
+                        Value::Null
+                    }
+                }
+                fn node(&self, _: &str) -> Value {
+                    Value::Null
+                }
+            }
+            let item = args.get(2).map(|j| serde_json::from_str(j).map_err(|e| format!("not valid JSON: {e}"))).transpose()?.unwrap_or(json!({}));
+            println!("{}", expr::eval(&arg(1)?, &S(item))?);
+            Ok(())
+        }
+        "status" => {
+            let (_, body) = http::call(port(&args), "GET", "/api/status", None)?;
+            println!("{body}");
+            Ok(())
+        }
+        "version" | "--version" => {
+            println!("joyflow {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => {
+            println!("Joy Flow {}: workflows for Joy OS\n", env!("CARGO_PKG_VERSION"));
+            println!("  joyflow serve [--port N]            the engine and the editor (http://127.0.0.1:{PORT}/)");
+            println!("  joyflow run WORKFLOW [--data JSON] [--steps]   run now; WORKFLOW is a file, a name or an id");
+            println!("  joyflow list | runs [WORKFLOW] | show RUN");
+            println!("  joyflow import FILE | export WORKFLOW | on WORKFLOW | off WORKFLOW");
+            println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
+            println!("  joyflow steps                       the kinds of step");
+            println!("  joyflow signin list | set NAME KIND field=value... | remove NAME");
+            println!("  joyflow build 'what it should do' [--save] [--change WORKFLOW] [--ai CONNECTION]   make a workflow from plain words");
+            println!("  joyflow mcp                         Joy Flow as an MCP tool server (for A.T.O.M and other assistants)");
+            println!("  joyflow eval 'EXPRESSION' [JSON]    try an expression");
+            Ok(())
+        }
+    }
+}
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("joyflow: {e}");
+        exit(1);
+    }
+}

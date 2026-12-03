@@ -1,0 +1,26 @@
+[package]
+name = "joyflow"
+version = "0.3.0"
+edition = "2021"
+license = "Apache-2.0"
+
+# Joy Flow: the workflow engine (triggers, nodes, schedules, webhooks, credentials, run
+# history, visual editor). A user-space service and app; nothing of it is in the kernel.
+# Our own design. n8n, Windmill and z8run were looked at as products only; no code is taken.
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+ring = "0.17"
+libc = "0.2"
+boa_engine = { version = "0.20", default-features = false }
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "stable", "portable-dispatch"] }
+
+[profile.release]
+opt-level = "s"
+panic = "unwind"
+strip = true
+lto = "fat"
+codegen-units = 1

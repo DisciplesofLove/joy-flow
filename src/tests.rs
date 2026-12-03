@@ -1,0 +1,970 @@
+//! Whole workflows, run for real.
+use crate::engine::{self, Start};
+use crate::{store, test_home};
+use serde_json::{json, Value};
+
+/// A workflow from steps `(id, type, settings)` and connections `"a>b"`, `"a.true>b"`,
+/// `"a>b.b"` (output and input names after a dot).
+fn wf(nodes: &[(&str, &str, Value)], edges: &[&str]) -> Value {
+    let nodes: Vec<Value> = nodes.iter().map(|(id, ty, p)| json!({"id": id, "name": id, "type": ty, "params": p})).collect();
+    let edges: Vec<Value> = edges
+        .iter()
+        .map(|e| {
+            let (from, to) = e.split_once('>').unwrap();
+            let (f, out) = from.split_once('.').unwrap_or((from, "main"));
+            let (t, inp) = to.split_once('.').unwrap_or((to, "main"));
+            json!({"from": f, "out": out, "to": t, "in": inp})
+        })
+        .collect();
+    json!({"id": "t1", "name": "Test", "nodes": nodes, "edges": edges})
+}
+
+fn go(w: Value, data: Vec<Value>) -> (Value, Result<Vec<Value>, String>) {
+    engine::run(Start { workflow: w, trigger: None, mode: "manual".into(), data, respond: None, depth: 0 , resume: None }, store::new_id("r"), Default::default())
+}
+
+fn ok(w: Value, data: Vec<Value>) -> Vec<Value> {
+    let (record, r) = go(w, data);
+    r.unwrap_or_else(|e| panic!("run failed: {e}\n{record:#}"))
+}
+
+#[test]
+fn set_filter_sort_limit() {
+    let _h = test_home("basic");
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"n": 3, "who": "c"}, {"n": 1, "who": "a"}, {"n": 2, "who": "b"}, {"n": 9, "who": "z"}]})),
+            ("keep", "data.filter", json!({"left": "{{ $json.n }}", "op": "is less than", "right": "5"})),
+            ("sort", "data.sort", json!({"field": "n"})),
+            ("set", "data.set", json!({"fields": [{"name": "label", "value": "{{ $index + 1 }}. {{ $json.who.upper() }}"}, {"name": "deep.twice", "value": "{{ $json.n * 2 }}"}], "remove": "who"})),
+            ("top", "data.limit", json!({"count": 2})),
+        ],
+        &["start>keep", "keep>sort", "sort>set", "set>top"],
+    );
+    assert_eq!(ok(w, vec![]), vec![json!({"n": 1, "label": "1. A", "deep": {"twice": 2}}), json!({"n": 2, "label": "2. B", "deep": {"twice": 4}})]);
+}
+
+#[test]
+fn if_branches_and_merge_waits_for_both() {
+    let _h = test_home("if");
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"age": 30}, {"age": 10}, {"age": 50}]})),
+            ("if", "logic.if", json!({"left": "{{ $json.age }}", "op": "is at least", "right": 18})),
+            ("adult", "data.set", json!({"fields": [{"name": "kind", "value": "adult"}]})),
+            ("minor", "data.set", json!({"fields": [{"name": "kind", "value": "minor"}]})),
+            ("merge", "logic.merge", json!({})),
+            ("count", "data.summary", json!({"field": "age", "how": "sum", "group": "kind"})),
+        ],
+        &["start>if", "if.true>adult", "if.false>minor", "adult>merge.a", "minor>merge.b", "merge>count"],
+    );
+    assert_eq!(ok(w, vec![]), vec![json!({"kind": "adult", "sum": 80, "count": 2}), json!({"kind": "minor", "sum": 10, "count": 1})]);
+}
+
+#[test]
+fn merge_runs_with_one_side_when_the_other_never_comes() {
+    let _h = test_home("merge1");
+    let w = wf(
+        &[("start", "trigger.manual", json!({"data": [{"age": 30}]})), ("if", "logic.if", json!({"left": "{{ $json.age > 18 }}", "op": "is true"})), ("a", "logic.noop", json!({})), ("b", "logic.noop", json!({})), ("merge", "logic.merge", json!({}))],
+        &["start>if", "if.true>a", "if.false>b", "a>merge.a", "b>merge.b"],
+    );
+    assert_eq!(ok(w, vec![]), vec![json!({"age": 30})]);
+}
+
+#[test]
+fn merge_pairs_by_field() {
+    let _h = test_home("merge2");
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({})),
+            ("people", "data.items", json!({"items": [{"id": 1, "name": "Ann"}, {"id": 2, "name": "Bo"}]})),
+            ("orders", "data.items", json!({"items": [{"id": 2, "total": 7}, {"id": 1, "total": 5}, {"id": 3, "total": 1}]})),
+            ("merge", "logic.merge", json!({"how": "pair up by a field", "field": "id"})),
+        ],
+        &["start>people", "start>orders", "people>merge.a", "orders>merge.b"],
+    );
+    assert_eq!(ok(w, vec![]), vec![json!({"id": 1, "name": "Ann", "total": 5}), json!({"id": 2, "name": "Bo", "total": 7})]);
+}
+
+#[test]
+fn loop_goes_round_and_gathers() {
+    let _h = test_home("loop");
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}, {"n": 5}]})),
+            ("loop", "logic.loop", json!({"size": 2})),
+            ("work", "data.set", json!({"fields": [{"name": "sq", "value": "{{ $json.n * $json.n }}"}, {"name": "round_size", "value": "{{ $items.length }}"}]})),
+            ("after", "data.aggregate", json!({"into": "all", "field": "sq"})),
+        ],
+        &["start>loop", "loop.loop>work", "work>loop", "loop.done>after"],
+    );
+    let (record, r) = go(w, vec![]);
+    assert_eq!(r.unwrap(), vec![json!({"all": [1, 4, 9, 16, 25], "count": 5})]);
+    // start, loop x4 (3 rounds + done), work x3, after
+    assert_eq!(record["steps"].as_array().unwrap().len(), 9);
+}
+
+#[test]
+fn a_circle_is_stopped() {
+    let _h = test_home("circle");
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("a", "logic.noop", json!({})), ("b", "logic.noop", json!({}))], &["start>a", "a>b", "b>a"]);
+    w["settings"] = json!({"max_steps": 50});
+    let (record, r) = go(w, vec![]);
+    assert!(r.unwrap_err().contains("circles"));
+    assert_eq!(record["status"], "error");
+}
+
+#[test]
+fn switch_split_aggregate_csv_json() {
+    let _h = test_home("data");
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": {"text": "name,qty\n\"Nut, hex\",4\nBolt,6\n"}})),
+            ("rows", "data.csv", json!({"field": "text"})),
+            ("sw", "logic.switch", json!({"value": "{{ $json.name }}", "case1": "Bolt"})),
+            ("bolt", "data.set", json!({"fields": [{"name": "found", "value": "{{ $json.qty.toNumber() + 1 }}"}]})),
+            ("other", "data.set", json!({"fields": [{"name": "tags", "value": "{{ $json.name.split(', ') }}"}]})),
+            ("each", "data.split", json!({"field": "tags", "keep": true})),
+            ("join", "logic.merge", json!({})),
+            ("out", "data.csv", json!({"how": "items to text", "field": "csv"})),
+        ],
+        &["start>rows", "rows>sw", "sw.case1>bolt", "sw.else>other", "other>each", "bolt>join.a", "each>join.b", "join>out"],
+    );
+    let r = ok(w, vec![]);
+    assert_eq!(r[0]["csv"], "name,qty,found,tags\nBolt,6,7,\nNut;hex,4,,Nut\nNut;hex,4,,hex\n".replace("Nut;hex", "\"Nut, hex\""));
+}
+
+#[test]
+fn a_failing_step_stops_continues_or_branches_and_retries() {
+    let _h = test_home("errors");
+    let base = |on_error: &str, retry: u64| {
+        let mut w = wf(
+            &[("start", "trigger.manual", json!({"data": {"x": 1}})), ("bad", "file.read", json!({"path": "/nonexistent/file.txt"})), ("next", "data.set", json!({"fields": [{"name": "after", "value": true}]})), ("fix", "data.set", json!({"fields": [{"name": "fixed", "value": true}]}))],
+            &["start>bad", "bad>next", "bad.error>fix"],
+        );
+        w["nodes"][1]["on_error"] = json!(on_error);
+        w["nodes"][1]["retry"] = json!({"times": retry, "wait_ms": 1});
+        w
+    };
+    let (record, r) = go(base("stop", 2), vec![]);
+    assert!(r.unwrap_err().starts_with("bad: can't read /nonexistent/file.txt"));
+    assert_eq!((record["status"].as_str().unwrap(), record["steps"][1]["tries"].as_u64().unwrap()), ("error", 3));
+    assert!(store::find_run(record["id"].as_str().unwrap()).is_some(), "the failed run is in the history");
+    let r = ok(base("continue", 0), vec![]);
+    assert!(r[0]["after"] == true && r[0]["error"].as_str().unwrap().contains("can't read"));
+    let r = ok(base("branch", 0), vec![]);
+    assert!(r[0]["fixed"] == true && r[0]["input"]["x"] == 1);
+}
+
+#[test]
+fn files_commands_and_expressions_across_steps() {
+    let h = test_home("files");
+    let dir = h.1.join("work");
+    let d = dir.to_string_lossy().to_string();
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"name": "a", "body": "one"}, {"name": "b", "body": "two"}]})),
+            ("write", "file.write", json!({"path": format!("{d}/{{{{ $json.name }}}}.txt"), "content": "{{ $json.body }}\n"})),
+            ("gather", "data.aggregate", json!({})),
+            ("list", "file.list", json!({"folder": d, "pattern": ".txt"})),
+            ("read", "file.read", json!({"path": "{{ $json.path }}", "into": "text"})),
+            ("cat", "sys.command", json!({"program": "/bin/sh", "args": ["-c", "tr a-z A-Z"], "input": "{{ $json.text }}{{ $('start').items.length }} {{ $node['gather'].json.count }}"})),
+            ("tidy", "data.set", json!({"keep": false, "fields": [{"name": "out", "value": "{{ $json.stdout.trim() }}"}]})),
+        ],
+        &["start>write", "write>gather", "gather>list", "list>read", "read>cat", "cat>tidy"],
+    );
+    assert_eq!(ok(w, vec![]), vec![json!({"out": "ONE\n2 2"}), json!({"out": "TWO\n2 2"})]);
+    // A program that fails, and one that is too slow.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "sys.command", json!({"program": "/bin/sh", "args": ["-c", "echo oops >&2; exit 3"]}))], &["start>x"]);
+    assert!(go(w, vec![]).1.unwrap_err().contains("code 3): oops"));
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "sys.command", json!({"program": "/bin/sleep", "args": ["30"], "timeout": 1}))], &["start>x"]);
+    let t = std::time::Instant::now();
+    assert!(go(w, vec![]).1.unwrap_err().contains("took longer"));
+    assert!(t.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn slow_steps_work_on_items_side_by_side() {
+    let _h = test_home("parallel");
+    let items: Vec<Value> = (0..8).map(|i| json!({ "i": i })).collect();
+    let w = wf(&[("start", "trigger.manual", json!({})), ("nap", "sys.command", json!({"program": "/bin/sh", "args": ["-c", "sleep 0.5; echo {{ $json.i }}"], "at_once": 8})), ("n", "data.set", json!({"keep": false, "fields": [{"name": "n", "value": "{{ $json.stdout.trim() }}"}]}))], &["start>nap", "nap>n"]);
+    let t = std::time::Instant::now();
+    let r = ok(w, items);
+    // Eight half-second programs in about half a second, answers in the items' order.
+    assert!(t.elapsed().as_millis() < 2500, "took {:?}", t.elapsed());
+    assert_eq!(r.iter().map(|i| i["n"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(""), "01234567");
+}
+
+#[test]
+fn many_runs_at_once_and_stop() {
+    let _h = test_home("pool");
+    let w = store::save_workflow(wf(&[("start", "trigger.manual", json!({})), ("wait", "logic.wait", json!({"seconds": 0.4}))], &["start>wait"])).unwrap();
+    let t = std::time::Instant::now();
+    let ids: Vec<String> = (0..2).map(|_| engine::spawn(Start { workflow: w.clone(), trigger: None, mode: "manual".into(), data: vec![], respond: None, depth: 0 , resume: None })).collect();
+    let mut slow = w.clone();
+    slow["nodes"][1]["params"]["seconds"] = json!(60);
+    let long = engine::spawn(Start { workflow: slow, trigger: None, mode: "manual".into(), data: vec![], respond: None, depth: 0 , resume: None });
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(engine::is_going(w["id"].as_str().unwrap()));
+    assert!(engine::stop(&long));
+    while !engine::going().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(t.elapsed().as_secs() < 10);
+    }
+    assert!(t.elapsed().as_millis() < 1500, "the runs went one after the other: {:?}", t.elapsed());
+    for id in ids {
+        assert_eq!(store::find_run(&id).unwrap()["status"], "success");
+    }
+    assert_eq!(store::find_run(&long).unwrap()["status"], "stopped");
+    assert_eq!(store::runs(w["id"].as_str().unwrap(), 10).len(), 3);
+}
+
+#[test]
+fn workflows_call_workflows_and_failures_start_the_failure_workflow() {
+    let h = test_home("sub");
+    let mut child = wf(&[("in", "trigger.flow", json!({})), ("double", "data.set", json!({"fields": [{"name": "n", "value": "{{ $json.n * 2 }}"}]}))], &["in>double"]);
+    child["name"] = json!("Doubler");
+    child["id"] = Value::Null;
+    store::save_workflow(child).unwrap();
+    let parent = wf(&[("start", "trigger.manual", json!({"data": [{"n": 1}, {"n": 2}]})), ("call", "flow.run", json!({"workflow": "Doubler", "how": "once per item"})), ("again", "flow.run", json!({"workflow": "Doubler"}))], &["start>call", "call>again"]);
+    assert_eq!(ok(parent, vec![]), vec![json!({"n": 4}), json!({"n": 8})]);
+
+    let marker = h.1.join("failed.txt");
+    let mut watcher = wf(&[("err", "trigger.error", json!({})), ("note", "file.write", json!({"path": marker.to_string_lossy(), "content": "{{ $json.workflow.name }} failed at {{ $json.step }}: {{ $json.error }}"}))], &["err>note"]);
+    watcher["id"] = Value::Null;
+    watcher["active"] = json!(true);
+    store::save_workflow(watcher).unwrap();
+    let bad = wf(&[("start", "trigger.manual", json!({"data": {"reason": "no stock"}})), ("halt", "logic.stop", json!({}))], &["start>halt"]);
+    assert!(go(bad, vec![]).1.is_err());
+    let t = std::time::Instant::now();
+    while !marker.exists() && t.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "Test failed at halt: halt: Something is wrong: no stock");
+}
+
+#[test]
+fn memory_lasts_between_runs_and_history_is_trimmed() {
+    let _h = test_home("memory");
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("count", "data.memory", json!({"how": "add one", "key": "visits", "into": "visits"}))], &["start>count"]);
+    w["settings"] = json!({"keep_runs": 3});
+    for want in 1..=5 {
+        assert_eq!(ok(w.clone(), vec![])[0]["visits"], want);
+    }
+    assert_eq!(store::runs("t1", 50).len(), 3);
+}
+
+#[test]
+fn secrets_never_reach_the_history() {
+    let _h = test_home("secrets");
+    crate::creds::save("Shop", "bearer", &json!({"token": "tok-SECRET-9911"})).unwrap();
+    // A tiny web server that echoes the request it got.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            use std::io::{Read, Write};
+            let mut s = s;
+            let mut buf = [0u8; 4096];
+            let mut n = 0;
+            // The body may come in a second piece.
+            while !String::from_utf8_lossy(&buf[..n]).contains("\"}") {
+                match s.read(&mut buf[n..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(m) => n += m,
+                }
+            }
+            let body = json!({"got": String::from_utf8_lossy(&buf[..n])}).to_string();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let w = wf(&[("start", "trigger.manual", json!({"data": [{"q": "a b"}, {"q": "c"}]})), ("call", "http.request", json!({"method": "POST", "url": format!("http://127.0.0.1:{port}/echo"), "query": {"q": "{{ $json.q }}"}, "body": {"hello": "{{ $json.q }}"}, "credential": "Shop"}))], &["start>call"]);
+    let (record, r) = go(w, vec![]);
+    let r = r.unwrap();
+    let got = r[0]["body"]["got"].as_str().unwrap();
+    assert!(got.starts_with("POST /echo?q=a+b") || got.starts_with("POST /echo?q=a%20b"), "{got}");
+    assert!(got.contains("Bearer tok-SECRET-9911") && got.contains("{\"hello\":\"a b\"}"), "{got}");
+    assert_eq!(r[1]["status"], 200);
+    let saved = std::fs::read_to_string(store::run_path("t1", record["id"].as_str().unwrap())).unwrap();
+    assert!(saved.contains("Bearer *****") && !saved.contains("SECRET"), "{saved}");
+    // An address that answers with an error fails the step, with what it said.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("call", "http.request", json!({"url": "http://127.0.0.1:1/x", "timeout": 2}))], &["start>call"]);
+    assert!(go(w, vec![]).1.unwrap_err().contains("can't reach"));
+}
+
+#[test]
+fn saving_checks_the_workflow() {
+    let _h = test_home("save");
+    assert!(store::save_workflow(json!({"nodes": [{"id": "a", "type": "nope"}]})).unwrap_err().contains("no step type"));
+    assert!(store::save_workflow(json!({"nodes": [{"id": "a", "type": "logic.noop"}], "edges": [{"from": "a", "to": "ghost"}]})).unwrap_err().contains("isn't there"));
+    let w = store::save_workflow(json!({"id": "../../etc/passwd", "nodes": [{"type": "trigger.manual"}]})).unwrap();
+    assert!(store::safe_id(w["id"].as_str().unwrap()) && w["name"] == "My workflow" && w["nodes"][0]["name"] == "Run by hand");
+    assert!(store::workflow("../../etc/passwd").is_none());
+    assert!(store::delete_workflow(w["id"].as_str().unwrap()));
+}
+
+#[test]
+fn an_mcp_tool_server_is_called() {
+    let h = test_home("mcp");
+    // A stand-in tool server written in shell: answers initialize, tools/list and tools/call.
+    let script = h.1.join("server.sh");
+    std::fs::write(
+        &script,
+        r#"while read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}';;
+    *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"add","description":"Adds","inputSchema":{"properties":{"a":{},"b":{}}}}]}}';;
+    *'"tools/call"'*) echo '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}'; echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"sum\": 5}"}]}}';;
+  esac
+done"#,
+    )
+    .unwrap();
+    let s = script.to_string_lossy().to_string();
+    let w = wf(&[("start", "trigger.manual", json!({})), ("tools", "mcp.call", json!({"program": "/bin/sh", "args": [s]})), ("add", "mcp.call", json!({"program": "/bin/sh", "args": [s], "tool": "add", "arguments": {"a": 2, "b": 3}}))], &["start>tools", "tools>add"]);
+    let r = ok(w, vec![]);
+    assert_eq!((r[0]["tools"][0]["name"].as_str().unwrap(), r[0]["data"]["sum"].as_i64().unwrap()), ("add", 5));
+}
+
+/// A stand-in web service: `answer(request text)` gives (content type, body) for each call.
+fn fake_service(answer: impl Fn(&str) -> (String, String) + Send + 'static) -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            use std::io::{Read, Write};
+            let mut s = s;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut n = 0;
+            loop {
+                let t = String::from_utf8_lossy(&buf[..n]).to_string();
+                if let Some((head, body)) = t.split_once("\r\n\r\n") {
+                    let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if body.len() >= len {
+                        break;
+                    }
+                }
+                match s.read(&mut buf[n..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(m) => n += m,
+                }
+            }
+            let (kind, body) = answer(&String::from_utf8_lossy(&buf[..n]));
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nMcp-Session-Id: sess-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+#[test]
+fn an_oauth_connection_signs_in_and_short_addresses_use_its_base() {
+    let _h = test_home("oauth");
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    let port = fake_service(move |req| {
+        seen.lock().unwrap().push(req.lines().next().unwrap_or("").to_string());
+        if req.starts_with("POST /token") {
+            assert!(req.contains("grant_type=refresh_token") && req.contains("refresh_token=rt-OLD-1234") && req.contains("client_secret=cs-HUSH-77"), "{req}");
+            ("application/json".into(), json!({"access_token": "at-LIVE-4242", "expires_in": 3600, "refresh_token": "rt-NEW-5678"}).to_string())
+        } else {
+            let signed = req.contains("Bearer at-LIVE-4242");
+            ("application/json".into(), json!({"signed": signed, "first": req.lines().next()}).to_string())
+        }
+    });
+    crate::creds::save("Calendar", "oauth2", &json!({"token_url": format!("http://127.0.0.1:{port}/token"), "client_id": "app", "client_secret": "cs-HUSH-77", "refresh_token": "rt-OLD-1234", "scope": "", "base_url": format!("http://127.0.0.1:{port}/api/v1/")})).unwrap();
+    let w = wf(&[("start", "trigger.manual", json!({"data": [{"id": 1}, {"id": 2}]})), ("get", "http.request", json!({"url": "/events/{{ $json.id }}", "credential": "Calendar", "at_once": 1}))], &["start>get"]);
+    let (record, r) = go(w, vec![]);
+    let r = r.unwrap();
+    assert!(r[0]["body"]["signed"] == true && r[1]["body"]["first"] == "GET /api/v1/events/2 HTTP/1.1", "{r:?}");
+    // One sign-in served both requests, the new refresh token was kept, nothing secret is in the history.
+    assert_eq!(calls.lock().unwrap().iter().filter(|c| c.starts_with("POST /token")).count(), 1);
+    assert_eq!(crate::creds::get("Calendar").unwrap().1["refresh_token"], "rt-NEW-5678");
+    let saved = std::fs::read_to_string(store::run_path("t1", record["id"].as_str().unwrap())).unwrap();
+    assert!(!saved.contains("at-LIVE") && !saved.contains("HUSH"), "{saved}");
+    // The list shows the address but no secret; saving with an empty secret keeps the old one.
+    let listed = crate::creds::list().to_string();
+    assert!(listed.contains("/api/v1/") && !listed.contains("HUSH") && !listed.contains("rt-NEW"), "{listed}");
+    crate::creds::save("Calendar", "oauth2", &json!({"token_url": "http://x/token", "client_id": "app2", "client_secret": "", "refresh_token": "", "scope": "", "base_url": ""})).unwrap();
+    let d = crate::creds::get("Calendar").unwrap().1;
+    assert_eq!((d["client_id"].as_str().unwrap(), d["client_secret"].as_str().unwrap(), d["refresh_token"].as_str().unwrap()), ("app2", "cs-HUSH-77", "rt-NEW-5678"));
+}
+
+#[test]
+fn a_web_mcp_server_is_called_with_its_key_and_session() {
+    let _h = test_home("mcpweb");
+    let port = fake_service(|req| {
+        assert!(req.contains("Bearer mcp-KEY-99") && req.contains("X-Team: blue"), "{req}");
+        let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        let msg: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        match msg["method"].as_str().unwrap_or("") {
+            "initialize" => ("application/json".into(), json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}}).to_string()),
+            "tools/list" => ("application/json".into(), json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "lookup", "description": "Looks up", "inputSchema": {"properties": {"q": {"type": "string"}}, "required": ["q"]}}]}}).to_string()),
+            "tools/call" => {
+                assert!(req.contains("Mcp-Session-Id: sess-1"), "the session is kept: {req}");
+                // Answered as an event stream, with a notice first.
+                ("text/event-stream".into(), format!("event: message\ndata: {}\n\nevent: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}}), json!({"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "found"}], "structuredContent": {"hits": 3, "q": msg["params"]["arguments"]["q"]}}})))
+            }
+            _ => ("application/json".into(), "{}".into()),
+        }
+    });
+    crate::creds::save("Search tools", "mcp-web", &json!({"url": format!("http://127.0.0.1:{port}/mcp"), "token": "mcp-KEY-99", "headers": "{\"X-Team\": \"blue\"}"})).unwrap();
+    let w = wf(&[("start", "trigger.manual", json!({"data": {"word": "joy"}})), ("list", "mcp.call", json!({"server": "Search tools"})), ("use", "mcp.call", json!({"server": "Search tools", "tool": "lookup", "arguments": {"q": "{{ $json.word }}"}}))], &["start>list", "list>use"]);
+    let r = ok(w, vec![]);
+    assert_eq!((r[0]["tools"][0]["name"].as_str().unwrap(), r[0]["text"].as_str().unwrap(), r[0]["data"]["hits"].as_i64().unwrap(), r[0]["data"]["q"].as_str().unwrap()), ("lookup", "found", 3, "joy"));
+}
+
+/// A stand-in AI: answers each chat call with the next of `answers`, and records the prompts.
+fn fake_ai(answers: Vec<String>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = prompts.clone();
+    let port = fake_service(move |req| {
+        let body: Value = serde_json::from_str(req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")).unwrap_or(Value::Null);
+        let mut p = seen.lock().unwrap();
+        p.push(body["messages"].to_string());
+        let a = answers[(p.len() - 1).min(answers.len() - 1)].clone();
+        ("application/json".into(), json!({"model": "fake", "choices": [{"message": {"content": a}}], "usage": {"total_tokens": 9}}).to_string())
+    });
+    (port, prompts)
+}
+
+#[test]
+fn ai_steps_sort_and_pull_facts() {
+    let _h = test_home("nlp");
+    let (port, prompts) = fake_ai(vec!["<think>hmm</think>{\"category\": \"complaint\", \"confidence\": 0.9, \"reason\": \"angry\"}".into(), "```json\n{\"name\": \"Ann Lee\", \"amount\": 40}\n```".into()]);
+    let url = format!("http://127.0.0.1:{port}");
+    let w = wf(
+        &[("start", "trigger.manual", json!({"data": {"text": "I am Ann Lee and I want my 40 dollars back!"}})), ("sort", "ai.classify", json!({"labels": "question, complaint", "url": url})), ("facts", "ai.extract", json!({"fields": "name: who\namount: how much", "into": "facts", "url": url})), ("route", "logic.switch", json!({"value": "{{ $json.category }}", "case1": "complaint"}))],
+        &["start>sort", "sort>facts", "facts>route"],
+    );
+    let (record, r) = go(w, vec![]);
+    let r = r.unwrap();
+    assert_eq!((r[0]["category"].as_str().unwrap(), r[0]["facts"]["name"].as_str().unwrap(), r[0]["facts"]["amount"].as_i64().unwrap()), ("complaint", "Ann Lee", 40));
+    assert_eq!(record["steps"][3]["out"]["case1"], 1);
+    let p = prompts.lock().unwrap();
+    assert!(p[0].contains("question | complaint") && p[0].contains("my 40 dollars") && p[1].contains("amount: how much"), "{p:?}");
+}
+
+#[test]
+fn plain_words_become_a_workflow_and_the_ai_is_asked_again_when_wrong() {
+    let _h = test_home("words");
+    let bad = json!({"name": "Ping", "steps": [{"id": "s1", "type": "trigger.timer", "params": {}}, {"id": "s2", "type": "sys.notify", "params": {"body": "hi"}, "after": ["s1"]}]}).to_string();
+    let good = json!({"name": "Ping", "steps": [{"id": "s1", "type": "trigger.schedule", "name": "Every 5 min", "params": {"mode": "every", "every": 5, "unit": "minutes"}}, {"id": "s2", "type": "sys.notify", "name": "Say hi", "params": {"body": "hi"}, "after": ["s1"]}]}).to_string();
+    let (port, prompts) = fake_ai(vec![bad, good.clone(), good]);
+    std::env::set_var("JOY_ENGINE_URL", format!("http://127.0.0.1:{port}"));
+    let built = crate::build::build("say hi every five minutes", None, "").unwrap();
+    assert_eq!((built["tries"].as_i64().unwrap(), built["workflow"]["nodes"][0]["type"].as_str().unwrap(), built["workflow"]["active"].as_bool().unwrap()), (2, "trigger.schedule", false));
+    {
+        let p = prompts.lock().unwrap();
+        assert!(p[0].contains("trigger.schedule = On a schedule") && p[0].contains("say hi every five minutes"), "the AI is given the real step list");
+        assert!(p[1].contains("there is no type \\\"trigger.timer\\\""), "and told what was wrong: {}", p[1]);
+    }
+    // Changing an existing workflow sends it along, and keeps its id.
+    let saved = store::save_workflow(built["workflow"].clone()).unwrap();
+    let changed = crate::build::build("make it every 10 minutes", Some(&saved), "").unwrap();
+    assert_eq!(changed["workflow"]["id"], saved["id"]);
+    assert!(prompts.lock().unwrap()[2].contains("This is the workflow now") && prompts.lock().unwrap()[2].contains("Say hi"));
+    // The same through the MCP server: build, list, run, read the run.
+    let said = |name: &str, args: Value| crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}})).unwrap()["result"].clone();
+    assert!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 8);
+    let made = said("save_workflow", json!({"workflow": {"name": "Adder", "steps": [{"id": "a", "type": "trigger.manual"}, {"id": "b", "type": "data.set", "params": {"fields": [{"name": "sum", "value": "{{ $json.x + $json.y }}"}]}, "after": ["a"]}]}}));
+    assert!(made["isError"].is_null(), "{made}");
+    let ran = said("run_workflow", json!({"workflow": "Adder", "data": {"x": 2, "y": 3}}));
+    assert_eq!(ran["structuredContent"]["result"][0]["sum"], 5);
+    let run = said("get_run", json!({"run": ran["structuredContent"]["run"]}));
+    assert_eq!(run["structuredContent"]["status"], "success");
+    assert!(said("run_workflow", json!({"workflow": "Nope"}))["isError"] == true);
+    assert!(said("list_workflows", json!({}))["content"][0]["text"].as_str().unwrap().contains("Adder"));
+    std::env::remove_var("JOY_ENGINE_URL");
+}
+
+// ---- phase 2: code, pinned data, run again, one step, waits and approvals that survive ----
+
+fn wait_for_run(id: &str) -> Value {
+    for _ in 0..200 {
+        if let Some(r) = store::find_run(id) {
+            if !matches!(r["status"].as_str(), Some("running") | Some("queued") | Some("waiting")) {
+                return r;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("run {id} never finished: {:#}", store::find_run(id).unwrap_or(Value::Null));
+}
+
+#[test]
+fn code_step_and_pinned_data() {
+    let _h = test_home("code");
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"n": 1}, {"n": 2}]})),
+            ("all", "code.js", json!({"code": "console.log('items', items.length);\nreturn items.map(i => ({n: i.n, sq: i.n * i.n}));"})),
+            ("each", "code.js", json!({"mode": "once per item", "code": "item.big = item.sq > 1;"})),
+        ],
+        &["start>all", "all>each"],
+    );
+    let (record, r) = go(w.clone(), vec![]);
+    assert_eq!(r.unwrap(), vec![json!({"n": 1, "sq": 1, "big": false}), json!({"n": 2, "sq": 4, "big": true})]);
+    assert_eq!(record["steps"][1]["log"], json!(["items 2"]));
+    // A code mistake fails the step with the reason.
+    let mut bad = w.clone();
+    bad["nodes"][1]["params"]["code"] = json!("return missing.thing;");
+    assert!(go(bad, vec![]).1.unwrap_err().contains("missing"));
+    // Pinned test data stands in for a step: this web request is never made.
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("get", "http.request", json!({"url": "http://127.0.0.1:1/never"})), ("pick", "data.set", json!({"fields": [{"name": "t", "value": "{{ $json.temp + 1 }}"}], "keep": false}))], &["start>get", "get>pick"]);
+    w["nodes"][1]["pinned"] = json!([{"temp": 20}]);
+    let (record, r) = go(w, vec![]);
+    assert_eq!(r.unwrap(), vec![json!({"t": 21})]);
+    assert_eq!(record["steps"][1]["pinned"], true);
+}
+
+#[test]
+fn run_again_from_the_failed_step_and_one_step_alone() {
+    let _h = test_home("again");
+    let w = wf(
+        &[("start", "trigger.manual", json!({"data": [{"n": 1}, {"n": 2}]})), ("calc", "data.set", json!({"fields": [{"name": "x", "value": "{{ $json.n * 10 }}"}]})), ("boom", "logic.stop", json!({"message": "not yet"})), ("after", "data.set", json!({"fields": [{"name": "done", "value": true}]}))],
+        &["start>calc", "calc>boom", "boom>after"],
+    );
+    let (record, r) = go(w.clone(), vec![]);
+    assert!(r.is_err());
+    // The step is mended, and the run goes again from there with what "calc" gave.
+    let mut mended = w.clone();
+    mended["nodes"][2] = json!({"id": "boom", "name": "boom", "type": "data.set", "params": {"fields": [{"name": "fixed", "value": "{{ $node[\"calc\"].count }}"}]}});
+    let (start, note) = engine::again(&record, mended.clone(), None).unwrap();
+    assert!(note.is_none());
+    let (record2, r) = engine::run(start, store::new_id("r"), Default::default());
+    assert_eq!(r.unwrap(), vec![json!({"n": 1, "x": 10, "fixed": 2, "done": true}), json!({"n": 2, "x": 20, "fixed": 2, "done": true})]);
+    assert_eq!(record2["steps"].as_array().unwrap().iter().map(|s| s["node"].as_str().unwrap()).collect::<Vec<_>>(), ["boom", "after"]);
+    // One step alone: with items given, or fed by the last run.
+    let (rec, r) = engine::run(engine::one_step(mended.clone(), "calc", Some(vec![json!({"n": 7})]), None).unwrap(), store::new_id("r"), Default::default());
+    assert_eq!(r.unwrap(), vec![json!({"n": 7, "x": 70})]);
+    assert_eq!((rec["partial"].clone(), rec["steps"].as_array().unwrap().len()), (json!(true), 1));
+    let (_, r) = engine::run(engine::one_step(mended, "after", None, Some(&record2)).unwrap(), store::new_id("r"), Default::default());
+    assert_eq!(r.unwrap()[1]["x"], 20);
+}
+
+#[test]
+fn long_waits_and_approvals_are_set_aside_and_carry_on() {
+    let _h = test_home("park");
+    engine::SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"order": 5}]})),
+            ("wait", "logic.wait", json!({"seconds": 2, "unit": "hours"})),
+            ("ask", "logic.approve", json!({"title": "Ship order {{ $json.order }}?", "message": "It is ready."})),
+            ("yes", "data.set", json!({"fields": [{"name": "shipped", "value": true}]})),
+            ("no", "data.set", json!({"fields": [{"name": "shipped", "value": false}]})),
+        ],
+        &["start>wait", "wait>ask", "ask.approved>yes", "ask.declined>no"],
+    );
+    let id = store::new_id("r");
+    let (record, _) = engine::run(Start { workflow: w, ..Default::default() }, id.clone(), Default::default());
+    engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(record["status"], "waiting");
+    assert_eq!(engine::parked().len(), 1);
+    // Not yet time: nothing happens. Two hours on, the run carries on by itself, to the question.
+    let now = crate::clock::now_ms();
+    assert_eq!(crate::sched::tend_parked(now + 60_000), 0);
+    engine::SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(crate::sched::tend_parked(now + 2 * 3_600_000 + 1000), 1);
+    let mut asked = Vec::new();
+    for _ in 0..200 {
+        asked = std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).collect();
+        if !asked.is_empty() && engine::parked().len() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(asked[0]["title"], "Ship order 5?");
+    assert_eq!(store::find_run(&id).unwrap()["status"], "waiting");
+    assert_eq!(crate::sched::tend_parked(crate::clock::now_ms()), 0);
+    // The answer is given: the run finishes down the Approved path, under the same run id.
+    let mut a = asked[0].clone();
+    a["status"] = json!("approved");
+    a["note"] = json!("go");
+    store::write_json(&store::home().join("approvals").join(format!("{}.json", a["id"].as_str().unwrap())), &a).unwrap();
+    assert_eq!(crate::sched::tend_parked(crate::clock::now_ms()), 1);
+    let done = wait_for_run(&id);
+    assert_eq!(done["status"], "success", "{done:#}");
+    assert_eq!(done["result"][0]["shipped"], true);
+    assert_eq!(done["result"][0]["approval"]["note"], "go");
+    assert_eq!(done["steps"].as_array().unwrap().iter().map(|s| s["node"].as_str().unwrap()).collect::<Vec<_>>(), ["start", "wait", "ask", "yes"]);
+    assert!(engine::parked().is_empty());
+}
+
+#[test]
+fn missed_schedules_forms_and_history() {
+    let _h = test_home("p2misc");
+    std::env::set_var("JOYFLOW_UTC_OFFSET", "-300");
+    let t = |s: &str| crate::clock::parse_iso(s).unwrap();
+    let daily = json!({"params": {"mode": "daily", "time": "09:30", "catch_up": true}});
+    // Off from yesterday noon until 10:00 today: the 09:30 run was missed.
+    assert_eq!(crate::sched::missed(&daily, t("2026-11-30T17:00:00Z"), t("2026-12-01T15:00:00Z")), Some(t("2026-12-01T14:30:00Z")));
+    // Off for a quarter of an hour after it ran: nothing missed.
+    assert_eq!(crate::sched::missed(&daily, t("2026-12-01T14:45:00Z"), t("2026-12-01T15:00:00Z")), None);
+    assert_eq!(crate::sched::missed(&json!({"params": {"mode": "every", "every": 5}}), 0, t("2026-12-01T15:00:00Z")), None);
+    std::env::remove_var("JOYFLOW_UTC_OFFSET");
+
+    let f = crate::http::form_fields("name: Your name *\nemail: Email (email)\nsize: Size (pick: S, M, L)\nnews: Send me news (yes)\nwhy: Why (really)?");
+    assert_eq!(f.iter().map(|x| (x.0.as_str(), x.1.as_str(), x.2.as_str(), x.3)).collect::<Vec<_>>(), [("name", "Your name", "text", true), ("email", "Email", "email", false), ("size", "Size", "pick", false), ("news", "Send me news", "yes", false), ("why", "Why (really)?", "text", false)]);
+    assert_eq!(f[2].4, ["S", "M", "L"]);
+
+    // Saving over a workflow keeps the earlier version, which can be read back.
+    let w = store::save_workflow(wf(&[("start", "trigger.manual", json!({}))], &[])).unwrap();
+    let id = w["id"].as_str().unwrap().to_string();
+    assert!(store::history(&id).is_empty());
+    let mut w2 = w.clone();
+    w2["nodes"].as_array_mut().unwrap().push(json!({"id": "n2", "type": "logic.noop", "name": "More", "params": {}}));
+    store::save_workflow(w2.clone()).unwrap();
+    store::save_workflow(w2).unwrap(); // no change, no new version
+    let h = store::history(&id);
+    assert_eq!((h.len(), h[0]["steps"].clone()), (1, json!(1)));
+    assert_eq!(store::old_version(&id, h[0]["version"].as_str().unwrap()).unwrap()["nodes"].as_array().unwrap().len(), 1);
+}
+
+// ---- phase 3: agent, explain, pages, feeds, storage, apps; phase 4: permissions ----
+
+#[test]
+fn agent_uses_tools_in_rounds_and_remembers() {
+    let h = test_home("agent");
+    store::save_workflow(json!({"id": "dbl", "name": "double", "nodes": [{"id": "in", "type": "trigger.flow", "name": "in", "params": {}}, {"id": "x", "type": "data.set", "name": "x", "params": {"fields": [{"name": "twice", "value": "{{ $json.n * 2 }}"}], "keep": false}}], "edges": [{"from": "in", "out": "main", "to": "x", "in": "main"}]})).unwrap();
+    let (port, prompts) = fake_ai(vec![
+        "{\"tool\": \"run_double\", \"args\": {\"data\": {\"n\": 21}}}".into(),
+        "{\"tool\": \"nope\", \"args\": {}}".into(),
+        "{\"tool\": \"write_file\", \"args\": {\"name\": \"out.txt\", \"content\": \"42\"}}".into(),
+        "{\"answer\": \"It is 42.\"}".into(),
+        "It was 42, as I said.".into(),
+    ]);
+    let folder = h.1.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let w = wf(&[("start", "trigger.manual", json!({"data": {"task": "Double 21 and save it."}})), ("agent", "ai.agent", json!({"workflows": ["double"], "folder": folder.to_string_lossy(), "memory": "t", "url": format!("http://127.0.0.1:{port}")}))], &["start>agent"]);
+    let r = ok(w.clone(), vec![]);
+    assert_eq!(r[0]["answer"], "It is 42.");
+    assert_eq!(r[0]["agent"]["tools_used"].as_array().unwrap().iter().map(|t| (t["tool"].as_str().unwrap(), t["ok"].as_bool().unwrap())).collect::<Vec<_>>(), [("run_double", true), ("nope", false), ("write_file", true)]);
+    assert_eq!(std::fs::read_to_string(folder.join("out.txt")).unwrap(), "42");
+    {
+        let p = prompts.lock().unwrap();
+        assert!(p[0].contains("run_double") && p[0].contains("write_file") && p[1].contains("twice") && p[1].contains("42") && p[2].contains("there is no tool"), "{p:?}");
+    }
+    // The agent can't leave its folder, and the next task is told what went before.
+    let r = ok(w, vec![json!({"task": "What was it?"})]);
+    assert_eq!(r[0]["answer"], "It was 42, as I said.");
+    assert!(prompts.lock().unwrap()[4].contains("Earlier you were asked: Double 21"));
+}
+
+#[test]
+fn a_failed_run_is_explained_and_mended() {
+    let _h = test_home("explain");
+    let (port, prompts) = fake_ai(vec![
+        "{\"explanation\": \"The step reads a field called total, but the items have amount.\", \"change\": \"In step calc use $json.amount instead of $json.total.\"}".into(),
+        json!({"name": "Test", "steps": [{"id": "s1", "type": "trigger.manual", "name": "start", "params": {}, "after": []}, {"id": "s2", "type": "data.set", "name": "calc", "params": {"fields": [{"name": "x", "value": "{{ $json.amount * 2 }}"}]}, "after": ["s1"]}]}).to_string(),
+    ]);
+    store::write_json(&store::home().join("variables.json"), &json!({"ai_connection": "ai"})).unwrap();
+    crate::creds::save("ai", "ai", &json!({"url": format!("http://127.0.0.1:{port}")})).unwrap();
+    let w = store::save_workflow(wf(&[("start", "trigger.manual", json!({"data": {"amount": 4}})), ("calc", "data.set", json!({"fields": [{"name": "x", "value": "{{ $json.total.nothing.here * 2 }}"}]})), ("stop", "logic.stop", json!({"message": "x is {{ $json.x }}"}))], &["start>calc", "calc>stop"])).unwrap();
+    let (record, _) = go(w.clone(), vec![]);
+    assert_eq!(record["status"], "error");
+    let e = crate::build::explain(&record, &w, "").unwrap();
+    assert!(e["explanation"].as_str().unwrap().contains("amount"));
+    assert_eq!(e["fix"]["nodes"][1]["params"]["fields"][0]["value"], "{{ $json.amount * 2 }}");
+    let p = prompts.lock().unwrap();
+    assert!(p[0].contains("The run failed with") && p[1].contains("use $json.amount"), "{p:?}");
+}
+
+#[test]
+fn pages_feeds_and_signed_storage_requests() {
+    use crate::apps;
+    let html = "<html><head><title>Shop &amp; Co</title><style>p{color:red}</style></head><body><script>var x='<p>no</p>';</script><h1>Hello</h1><p>Two&nbsp;words &lt;here&gt; &#169;</p><!-- hidden --><a href=\"/about\">About <b>us</b></a> <a href='https://x.test/y'>Y</a></body></html>";
+    assert_eq!(apps::html_text(html), "Hello\nTwo words <here> ©\nAbout us Y");
+    let port = fake_service(move |req| if req.starts_with("GET /feed") { ("application/xml".into(), "<rss><channel><title>T</title><item><title>One &amp; only</title><link>http://a.test/1</link><guid>g1</guid><pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate><description><![CDATA[<p>First <b>post</b></p>]]></description></item><item><title>Two</title><link>http://a.test/2</link></item></channel></rss>".into()) } else { ("text/html".into(), html.to_string()) });
+    let _h = test_home("pages");
+    let w = wf(&[("start", "trigger.manual", json!({})), ("page", "web.read", json!({"url": format!("http://127.0.0.1:{port}/shop/index.html")}))], &["start>page"]);
+    let r = ok(w, vec![]);
+    assert_eq!((r[0]["title"].as_str().unwrap(), r[0]["links"][0]["url"].as_str().unwrap(), r[0]["links"][0]["text"].as_str().unwrap()), ("Shop & Co", &*format!("http://127.0.0.1:{port}/about"), "About us"));
+    // A feed gives one item per entry; "only new" gives each entry once.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("news", "rss.read", json!({"url": format!("http://127.0.0.1:{port}/feed"), "only_new": true}))], &["start>news"]);
+    let r = ok(w.clone(), vec![]);
+    assert_eq!(r.iter().map(|e| (e["title"].as_str().unwrap(), e["id"].as_str().unwrap(), e["summary"].as_str().unwrap())).collect::<Vec<_>>(), [("One & only", "g1", "First post"), ("Two", "http://a.test/2", "")]);
+    assert!(ok(w, vec![]).is_empty());
+    let atom = apps::feed("<feed><entry><title>A</title><link rel=\"alternate\" href=\"http://b.test/a\"/><id>tag:1</id><updated>2026-12-01T00:00:00Z</updated><summary>S</summary></entry></feed>");
+    assert_eq!((atom[0]["link"].as_str().unwrap(), atom[0]["id"].as_str().unwrap(), atom[0]["date"].as_str().unwrap()), ("http://b.test/a", "tag:1", "2026-12-01T00:00:00Z"));
+    // Amazon's own worked example of a signed GET (from the S3 signing documentation).
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let headers = [("host", "examplebucket.s3.amazonaws.com"), ("range", "bytes=0-9"), ("x-amz-content-sha256", empty), ("x-amz-date", "20130524T000000Z")].map(|(k, v)| (k.to_string(), v.to_string()));
+    let a = apps::sigv4("GET", "/test.txt", &[], &headers, empty, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1", "20130524T000000Z");
+    assert!(a.ends_with("Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"), "{a}");
+}
+
+#[test]
+fn ready_made_app_actions_send_the_right_request() {
+    let _h = test_home("apps");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let port = fake_service(move |req| {
+        s2.lock().unwrap().push(req.to_string());
+        ("application/json".into(), if req.contains("/rooms/") { "{\"event_id\": \"$e1\"}".into() } else { "{\"values\": [[\"a\", 1], [\"b\", 2]]}".to_string() })
+    });
+    crate::creds::save("matrix", "bearer", &json!({"token": "syt_secret_token"})).unwrap();
+    let w = wf(
+        &[("start", "trigger.manual", json!({"data": {"message": "Dinner & a film?"}})), ("say", "app.call", json!({"app": "Matrix", "op": "Send a message", "credential": "matrix", "values": [{"name": "homeserver", "value": format!("http://127.0.0.1:{port}/")}, {"name": "room_id", "value": "!abc:home.test"}]})), ("hook", "app.call", json!({"app": "Discord", "op": "Send a message (webhook)", "values": [{"name": "webhook_url", "value": format!("http://127.0.0.1:{port}/api/webhooks/1/x?wait=true")}, {"name": "text", "value": "Sent {{ $json.result.event_id }}"}]}))],
+        &["start>say", "say>hook"],
+    );
+    let (record, r) = go(w, vec![]);
+    let r = r.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r[0]["status"], 200);
+    let reqs = seen.lock().unwrap();
+    assert!(reqs[0].starts_with("PUT /_matrix/client/v3/rooms/%21abc%3Ahome.test/send/m.room.message/m") && reqs[0].contains("Authorization: Bearer syt_secret_token") && reqs[0].ends_with("{\"msgtype\":\"m.text\",\"body\":\"Dinner & a film?\"}"), "{}", reqs[0]);
+    assert!(reqs[1].starts_with("POST /api/webhooks/1/x?wait=true ") && reqs[1].ends_with("{\"content\":\"Sent $e1\"}") && !reqs[1].contains("Authorization"), "{}", reqs[1]);
+    assert!(!record.to_string().contains("syt_secret_token"));
+    // Every action in the list has an address, fields for each of its {places}, and a default the editor can show.
+    for a in crate::apps::catalog().as_array().unwrap() {
+        for o in a["ops"].as_array().unwrap() {
+            let all = format!("{}{}{}{}", o["url"], o["body"], o["form"], o["text"]);
+            for name in all.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n)).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '_')) {
+                assert!(name == "secret" || name == "unique" || !o["fields"][name].is_null(), "{} / {}: no field for {{{name}}}", a["app"], o["op"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_workflow_is_held_to_what_it_may_touch() {
+    let _h = test_home("perms");
+    let base = std::env::temp_dir().join(format!("joyflow-perms-{}", std::process::id()));
+    let (ok_dir, other) = (base.join("ok"), base.join("other"));
+    std::fs::create_dir_all(&ok_dir).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("secret.txt"), "s").unwrap();
+    let allow = |on: bool| json!({"allow": {"on": on, "folders": [ok_dir.to_string_lossy()], "programs": ["echo"], "hosts": ["*.example.com", "api.test"], "ai": false}});
+    let run = |nodes: &[(&str, &str, Value)], edges: &[&str], on: bool| {
+        let mut w = wf(nodes, edges);
+        w["settings"] = allow(on);
+        go(w, vec![]).1
+    };
+    let start = ("start", "trigger.manual", json!({}));
+    let write = |p: &std::path::Path| ("w", "file.write", json!({"path": p.to_string_lossy(), "content": "x"}));
+    assert!(run(&[start.clone(), write(&ok_dir.join("a.txt"))], &["start>w"], true).is_ok());
+    assert!(run(&[start.clone(), write(&other.join("a.txt"))], &["start>w"], true).unwrap_err().contains("not allowed to change"));
+    assert!(run(&[start.clone(), write(&ok_dir.join("../other/b.txt"))], &["start>w"], true).unwrap_err().contains("not allowed"));
+    assert!(run(&[start.clone(), ("r", "file.read", json!({"path": other.join("secret.txt").to_string_lossy()}))], &["start>r"], true).unwrap_err().contains("not allowed to read"));
+    assert!(run(&[start.clone(), ("r", "file.read", json!({"path": other.join("secret.txt").to_string_lossy()}))], &["start>r"], false).is_ok());
+    assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/echo", "args": ["hi"]}))], &["start>c"], true).is_ok());
+    assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/cat", "args": ["/etc/hostname"]}))], &["start>c"], true).unwrap_err().contains("not allowed to run"));
+    assert!(run(&[start.clone(), ("g", "http.request", json!({"url": "https://evil.test/x"}))], &["start>g"], true).unwrap_err().contains("not allowed to reach evil.test"));
+    assert!(run(&[start.clone(), ("a", "ai.ask", json!({"prompt": "hi"}))], &["start>a"], true).unwrap_err().contains("not allowed to use AI"));
+    // Its own sealed sign-ins are never readable, even when the folder list is wide.
+    let mut w = wf(&[start.clone(), ("r", "file.read", json!({"path": store::home().join("credentials.json").to_string_lossy()}))], &["start>r"]);
+    w["settings"] = json!({"allow": {"on": true, "folders": ["/"]}});
+    assert!(go(w, vec![]).1.unwrap_err().contains("not allowed"));
+    assert_eq!(crate::perms::host_of("https://user:pw@Api.Example.com:8443/x?y"), "api.example.com");
+    let needs = crate::perms::needs(&wf(&[start, ("r", "file.read", json!({"path": "~/Notes/todo.txt"})), ("g", "http.request", json!({"url": "https://api.test/v1/x"})), ("a", "ai.ask", json!({}))], &[]));
+    assert_eq!(needs, json!({"on": true, "folders": ["~/Notes"], "programs": [], "hosts": ["api.test"], "ai": true}));
+}
+
+/// A stand-in line server: `answer(line so far heard)` gives what to say back (None = nothing).
+fn fake_lines(greeting: &'static str, answer: impl Fn(&str) -> Option<String> + Send + 'static) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h2 = heard.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut w = s.try_clone().unwrap();
+            let _ = w.write_all(greeting.as_bytes());
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                h2.lock().unwrap().push(line.clone());
+                if let Some(a) = answer(&line) {
+                    let _ = w.write_all(a.as_bytes());
+                }
+            }
+        }
+    });
+    (port, heard)
+}
+
+#[test]
+fn email_is_sent_and_read() {
+    let _h = test_home("mail");
+    let in_data = std::sync::atomic::AtomicBool::new(false);
+    let (smtp, heard) = fake_lines("220 mail.test ready\r\n", move |l| {
+        use std::sync::atomic::Ordering::Relaxed;
+        if in_data.load(Relaxed) {
+            return (l == ".").then(|| {
+                in_data.store(false, Relaxed);
+                "250 queued\r\n".to_string()
+            });
+        }
+        Some(match l.split(' ').next().unwrap_or("") {
+            "EHLO" => "250-mail.test\r\n250 AUTH LOGIN PLAIN\r\n".to_string(),
+            "AUTH" => "334 VXNlcm5hbWU6\r\n".into(),
+            "YW5uQGEudGVzdA==" => "334 UGFzc3dvcmQ6\r\n".into(),
+            "aHVudGVyMjI=" => "235 welcome\r\n".into(),
+            "DATA" => {
+                in_data.store(true, Relaxed);
+                "354 go on\r\n".into()
+            }
+            "QUIT" => "221 bye\r\n".into(),
+            _ => "250 ok\r\n".into(),
+        })
+    });
+    let raw = "From: Bo <bo@b.test>\r\nSubject: Order 7\r\n\r\nPlease send 3 boxes.\r\n";
+    let (imap, _) = fake_lines("* OK ready\r\n", move |l| {
+        let (tag, cmd) = l.split_once(' ').unwrap_or((l, ""));
+        Some(if cmd == "UID SEARCH ALL" {
+            format!("* SEARCH 4 7 9\r\n{tag} OK done\r\n")
+        } else if cmd == "UID SEARCH UNSEEN" {
+            format!("* SEARCH 9\r\n{tag} OK done\r\n")
+        } else if cmd.starts_with("UID FETCH 9") {
+            format!("* 3 FETCH (UID 9 BODY[]<0> {{{}}}\r\n{raw})\r\n{tag} OK fetched\r\n", raw.len())
+        } else if cmd.starts_with("LOGIN \"ann@a.test\" \"hunter22\"") || !cmd.starts_with("LOGIN") {
+            format!("{tag} OK\r\n")
+        } else {
+            format!("{tag} NO bad login\r\n")
+        })
+    });
+    crate::creds::save("mail", "email", &json!({"user": "ann@a.test", "password": "hunter22", "smtp_host": "127.0.0.1", "smtp_port": smtp.to_string(), "imap_host": "127.0.0.1", "imap_port": imap.to_string()})).unwrap();
+    let w = wf(
+        &[("start", "trigger.manual", json!({})), ("read", "email.read", json!({"credential": "mail", "mark": true})), ("reply", "email.send", json!({"credential": "mail", "to": "{{ $json.from }}", "subject": "Re: {{ $json.subject }} ✓", "body": "Got it: {{ $json.text }}\n.\nBye"}))],
+        &["start>read", "read>reply"],
+    );
+    let (record, r) = go(w, vec![]);
+    let r = r.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r[0]["subject"].as_str().unwrap(), r[0]["text"].as_str().unwrap(), r[0]["number"].as_u64().unwrap()), ("Order 7", "Please send 3 boxes.", 9));
+    let said = heard.lock().unwrap().join("\n");
+    assert!(said.contains("MAIL FROM:<ann@a.test>") && said.contains("RCPT TO:<bo@b.test>") && said.contains("To: Bo <bo@b.test>") && said.contains("Subject: =?UTF-8?B?"), "{said}");
+    // The body travels as base64, so a lone "." line in it can't end the message early.
+    let body = said.split("Content-Transfer-Encoding: base64\n\n").nth(1).unwrap().split("\n.").next().unwrap().replace('\n', "");
+    assert_eq!(String::from_utf8(crate::expr::unb64(&body).unwrap()).unwrap(), "Got it: Please send 3 boxes.\n.\nBye");
+    assert!(!record.to_string().contains("hunter22"));
+    // "New since the last look": the first look only notes where the folder stands.
+    let acct = crate::creds::auth("mail").unwrap().data;
+    assert!(crate::mail::new_mail(&acct, "INBOX", "k", 10).unwrap().is_empty());
+    store::write_json(&store::home().join("memory.json"), &json!({"mail": {"k": 7}})).unwrap();
+    assert_eq!(crate::mail::new_mail(&acct, "INBOX", "k", 10).unwrap()[0]["subject"], "Order 7");
+    assert!(crate::mail::new_mail(&acct, "INBOX", "k", 10).unwrap().is_empty());
+    // The email trigger: the first look starts nothing, then new mail does, if it matches.
+    let node = json!({"params": {"credential": "mail", "containing": "ORDER"}});
+    assert!(crate::sched::new_mail(&node, "t").unwrap().is_empty());
+    store::write_json(&store::home().join("memory.json"), &json!({"mail": {"t": 7, "u": 7}})).unwrap();
+    assert_eq!(crate::sched::new_mail(&node, "t").unwrap()[0]["from"], "Bo <bo@b.test>");
+    assert!(crate::sched::new_mail(&json!({"params": {"credential": "mail", "containing": "invoice"}}), "u").unwrap().is_empty());
+    assert!(crate::sched::new_mail(&json!({"params": {}}), "v").is_err());
+}
+
+/// Against a real PostgreSQL: set JOYFLOW_TEST_PG="host port database user password" to run it.
+#[test]
+fn postgres_for_real() {
+    let Ok(spec) = std::env::var("JOYFLOW_TEST_PG") else { return };
+    let p: Vec<&str> = spec.split(' ').collect();
+    let _h = test_home("pg");
+    crate::creds::save("db", "postgres", &json!({"host": p[0], "port": p[1], "database": p[2], "user": p[3], "password": p[4], "tls": "no"})).unwrap();
+    let step = |id: &'static str, q: &str, values: Value, how: &str| (id, "db.postgres", json!({"credential": "db", "query": q, "values": values, "how": how}));
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"name": "Ann O'Hara; drop table t", "n": 3, "extra": {"a": [1, 2]}}, {"name": "Bo ✓", "n": 4.5, "extra": null}]})),
+            step("make", "drop table if exists joyflow_t; create table joyflow_t (id serial primary key, name text, n numeric, ok boolean default true, extra jsonb, at timestamptz default now())", json!([]), "once"),
+            ("pass", "logic.merge", json!({"how": "wait, then pass A on"})),
+            step("put", "insert into joyflow_t (name, n, extra) values ($1, $2, $3)", json!(["{{ $json.name }}", "{{ $json.n }}", "{{ $json.extra }}"]), "once per item"),
+            step("get", "select id, name, n, ok, extra from joyflow_t order by id", json!([]), "once"),
+        ],
+        &["start>make", "start>pass.a", "make>pass.b", "pass>put", "put>get"],
+    );
+    let (record, r) = go(w, vec![]);
+    let r = r.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r, vec![json!({"id": 1, "name": "Ann O'Hara; drop table t", "n": 3, "ok": true, "extra": {"a": [1, 2]}}), json!({"id": 2, "name": "Bo ✓", "n": 4.5, "ok": true, "extra": null})]);
+    assert_eq!(record["steps"].as_array().unwrap().iter().find(|s| s["node"] == "put").unwrap()["data"]["main"][0]["changed"], 1);
+    assert!(!record.to_string().contains(p[4]));
+    // A mistake in the query comes back in the database's own words; a wrong password is refused.
+    let bad = wf(&[("start", "trigger.manual", json!({})), step("q", "select nope from joyflow_t", json!([]), "once")], &["start>q"]);
+    assert!(go(bad, vec![]).1.unwrap_err().contains("column \"nope\" does not exist"));
+    crate::creds::save("db", "postgres", &json!({"host": p[0], "port": p[1], "database": p[2], "user": p[3], "password": "wrong-password", "tls": "no"})).unwrap();
+    let bad = wf(&[("start", "trigger.manual", json!({})), step("q", "select 1", json!([]), "once")], &["start>q"]);
+    assert!(go(bad, vec![]).1.unwrap_err().contains("refused the sign-in"));
+}
+
+/// With a real Chromium, when this computer has one.
+#[test]
+fn a_web_page_is_worked_like_a_person_would() {
+    let h = test_home("browser");
+    let Ok(program) = crate::browser::program("") else {
+        eprintln!("no Chromium here; the Browser step was not tested");
+        return;
+    };
+    let port = fake_service(|req| {
+        let first = req.lines().next().unwrap_or("").to_string();
+        let page = if first.contains("/found") {
+            let q = first.split("q=").nth(1).unwrap_or("").split([' ', '&']).next().unwrap_or("").replace('+', " ");
+            format!("<title>Results</title><h1>Results for {q}</h1><table id=t><tr><th>Name</th><th>Price</th></tr><tr><td>Tea</td><td>4</td></tr><tr><td>Milk</td><td>2</td></tr></table><a class=next href='/page2'>More</a>")
+        } else {
+            "<title>Shop</title><h1>Shop</h1><form action='/found'><label>Search for <input name=q></label><select name=kind id=kind><option value=a>All</option><option value=d>Drinks</option></select><button type=button id=late onclick=\"setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<p class=late>ready</p>'), 300)\">Check stock</button><button>Find it</button></form><ul><li class=i>one</li><li class=i>two</li></ul>".to_string()
+        };
+        ("text/html; charset=utf-8".into(), page)
+    });
+    let shot = h.1.join("shots/page.png");
+    let steps = format!("# a comment\nopen http://127.0.0.1:{port}/\nread h1 as heading\nread all .i as list\nclick \"Check stock\"\nwait for .late\nread .late as late\nselect Drinks in #kind\nrun document.querySelector('#kind').value as kind\ntype {{{{ $json.want }}}} into \"Search for\"\nclick text Find it\nread h1 as found\nread table #t as rows\nread href of a.next as next\nscreenshot {}\nrun 1 + 1 as two", shot.display());
+    let w = wf(&[("start", "trigger.manual", json!({})), ("b", "browser.page", json!({"steps": steps, "program": program, "timeout": 20}))], &["start>b"]);
+    let r = ok(w, vec![json!({"want": "green tea"})]);
+    let i = &r[0];
+    assert_eq!((i["heading"].as_str(), i["late"].as_str(), i["kind"].as_str(), i["found"].as_str(), i["title"].as_str()), (Some("Shop"), Some("ready"), Some("d"), Some("Results for green tea"), Some("Results")), "{i:#}");
+    assert_eq!(i["list"], json!(["one", "two"]));
+    assert_eq!(i["rows"], json!([{"Name": "Tea", "Price": "4"}, {"Name": "Milk", "Price": "2"}]));
+    assert_eq!(i["next"], json!(format!("http://127.0.0.1:{port}/page2")));
+    assert_eq!(i["two"], 2);
+    assert_eq!(&std::fs::read(&shot).unwrap()[1..4], b"PNG");
+    // A thing that never comes is said plainly, with the line it was on.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("b", "browser.page", json!({"steps": format!("open http://127.0.0.1:{port}/\nclick #nothing"), "program": crate::browser::program("").unwrap(), "timeout": 1}))], &["start>b"]);
+    let e = go(w, vec![]).1.unwrap_err();
+    assert!(e.contains("line 2 (click #nothing)") && e.contains("did not come"), "{e}");
+}
+
+/// Two Joy Flows: one shares, the other sends it work.
+#[test]
+fn work_is_sent_to_another_computer() {
+    let _h = test_home("peer");
+    // Off: nobody gets in, even with a password.
+    assert_eq!(crate::peer::serve("GET", "hello", "Bearer x", &json!({})).unwrap_err().0, 403);
+    let s = crate::peer::save(true, false, false).unwrap();
+    let token = s["token"].as_str().unwrap().to_string();
+    assert!(token.len() >= 40);
+    assert_eq!(crate::peer::serve("GET", "hello", "Bearer wrong", &json!({})).unwrap_err().0, 403);
+    assert_eq!(crate::peer::serve("GET", "hello", "", &json!({})).unwrap_err().0, 403);
+    let mut there = wf(&[("in", "trigger.flow", json!({})), ("d", "data.set", json!({"fields": [{"name": "double", "value": "{{ $json.n * 2 }}"}]}))], &["in>d"]);
+    there["name"] = json!("Doubler");
+    there["id"] = Value::Null;
+    store::save_workflow(there).unwrap();
+    // This process plays both computers: the "other" one is a small server that hands calls to peer::serve.
+    let port = fake_service(|req| {
+        let (head, body) = req.split_once("\r\n\r\n").unwrap_or((req, ""));
+        let first = head.lines().next().unwrap_or("");
+        let auth = head.lines().find_map(|l| l.strip_prefix("Authorization: ")).unwrap_or("");
+        let what = first.split(' ').nth(1).unwrap_or("").trim_start_matches("/api/peer/").to_string();
+        let v = match crate::peer::serve(first.split(' ').next().unwrap_or(""), &what, auth, &serde_json::from_str(body).unwrap_or(Value::Null)) {
+            Ok(v) => v,
+            Err((code, why)) => json!({"status": "refused", "code": code, "error": why}),
+        };
+        ("application/json".into(), v.to_string())
+    });
+    crate::creds::save("the other one", "joyflow", &json!({"url": format!("http://127.0.0.1:{port}"), "token": token})).unwrap();
+    let here = |params: Value| wf(&[("start", "trigger.manual", json!({})), ("r", "remote.run", params)], &["start>r"]);
+    let (record, r) = go(here(json!({"credential": "the other one", "workflow": "Doubler"})), vec![json!({"n": 4}), json!({"n": 5})]);
+    assert_eq!(r.unwrap(), vec![json!({"n": 4, "double": 8}), json!({"n": 5, "double": 10})]);
+    assert!(!record.to_string().contains(&token));
+    assert!(go(here(json!({"credential": "the other one", "workflow": "Nothing"})), vec![]).1.unwrap_err().contains("no workflow 'Nothing'"));
+    // Single steps only when the sharing computer says so.
+    let step = json!({"credential": "the other one", "do": "run one step there", "step": "data.set", "params": {"fields": [{"name": "there", "value": "{{ $json.n + 1 }}"}]}});
+    assert!(go(here(step.clone()), vec![json!({"n": 1})]).1.unwrap_err().contains("not single steps"));
+    crate::peer::save(true, true, false).unwrap();
+    assert_eq!(ok(here(step), vec![json!({"n": 1})]), vec![json!({"n": 1, "there": 2})]);
+    // A new password shuts the old one out.
+    crate::peer::save(true, true, true).unwrap();
+    assert!(go(here(json!({"credential": "the other one", "workflow": "Doubler"})), vec![]).1.unwrap_err().contains("password is not right"));
+}
+
+#[test]
+fn a_plugin_is_a_step() {
+    let _h = test_home("pluginstep");
+    crate::plugin::add("shout", include_bytes!("../plugin-example/shout.wasm")).unwrap();
+    let w = wf(&[("start", "trigger.manual", json!({})), ("p", "plugin.run", json!({"plugin": "shout", "settings": {"field": "say"}}))], &["start>p"]);
+    assert_eq!(ok(w, vec![json!({"say": "well done"})]), vec![json!({"say": "WELL DONE", "words": 2})]);
+}
