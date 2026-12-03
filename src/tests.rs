@@ -156,6 +156,17 @@ fn a_failing_step_stops_continues_or_branches_and_retries() {
     assert!(r[0]["fixed"] == true && r[0]["input"]["x"] == 1);
 }
 
+/// The shell the tests start: the usual one, or on Windows the `sh` that comes with Git.
+#[cfg(unix)]
+const SH: &str = "/bin/sh";
+#[cfg(windows)]
+const SH: &str = "sh";
+/// A program that takes thirty seconds.
+#[cfg(unix)]
+const SLOW: (&str, [&str; 1]) = ("/bin/sleep", ["30"]);
+#[cfg(windows)]
+const SLOW: (&str, [&str; 3]) = ("ping", ["-n", "30", "127.0.0.1"]);
+
 #[test]
 fn files_commands_and_expressions_across_steps() {
     let h = test_home("files");
@@ -168,16 +179,16 @@ fn files_commands_and_expressions_across_steps() {
             ("gather", "data.aggregate", json!({})),
             ("list", "file.list", json!({"folder": d, "pattern": ".txt"})),
             ("read", "file.read", json!({"path": "{{ $json.path }}", "into": "text"})),
-            ("cat", "sys.command", json!({"program": "/bin/sh", "args": ["-c", "tr a-z A-Z"], "input": "{{ $json.text }}{{ $('start').items.length }} {{ $node['gather'].json.count }}"})),
+            ("cat", "sys.command", json!({"program": SH, "args": ["-c", "tr a-z A-Z"], "input": "{{ $json.text }}{{ $('start').items.length }} {{ $node['gather'].json.count }}"})),
             ("tidy", "data.set", json!({"keep": false, "fields": [{"name": "out", "value": "{{ $json.stdout.trim() }}"}]})),
         ],
         &["start>write", "write>gather", "gather>list", "list>read", "read>cat", "cat>tidy"],
     );
     assert_eq!(ok(w, vec![]), vec![json!({"out": "ONE\n2 2"}), json!({"out": "TWO\n2 2"})]);
     // A program that fails, and one that is too slow.
-    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "sys.command", json!({"program": "/bin/sh", "args": ["-c", "echo oops >&2; exit 3"]}))], &["start>x"]);
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "sys.command", json!({"program": SH, "args": ["-c", "echo oops >&2; exit 3"]}))], &["start>x"]);
     assert!(go(w, vec![]).1.unwrap_err().contains("code 3): oops"));
-    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "sys.command", json!({"program": "/bin/sleep", "args": ["30"], "timeout": 1}))], &["start>x"]);
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "sys.command", json!({"program": SLOW.0, "args": SLOW.1, "timeout": 1}))], &["start>x"]);
     let t = std::time::Instant::now();
     assert!(go(w, vec![]).1.unwrap_err().contains("took longer"));
     assert!(t.elapsed().as_secs() < 5);
@@ -187,7 +198,7 @@ fn files_commands_and_expressions_across_steps() {
 fn slow_steps_work_on_items_side_by_side() {
     let _h = test_home("parallel");
     let items: Vec<Value> = (0..8).map(|i| json!({ "i": i })).collect();
-    let w = wf(&[("start", "trigger.manual", json!({})), ("nap", "sys.command", json!({"program": "/bin/sh", "args": ["-c", "sleep 0.5; echo {{ $json.i }}"], "at_once": 8})), ("n", "data.set", json!({"keep": false, "fields": [{"name": "n", "value": "{{ $json.stdout.trim() }}"}]}))], &["start>nap", "nap>n"]);
+    let w = wf(&[("start", "trigger.manual", json!({})), ("nap", "sys.command", json!({"program": SH, "args": ["-c", "sleep 0.5; echo {{ $json.i }}"], "at_once": 8})), ("n", "data.set", json!({"keep": false, "fields": [{"name": "n", "value": "{{ $json.stdout.trim() }}"}]}))], &["start>nap", "nap>n"]);
     let t = std::time::Instant::now();
     let r = ok(w, items);
     // Eight half-second programs in about half a second, answers in the items' order.
@@ -320,7 +331,7 @@ done"#,
     )
     .unwrap();
     let s = script.to_string_lossy().to_string();
-    let w = wf(&[("start", "trigger.manual", json!({})), ("tools", "mcp.call", json!({"program": "/bin/sh", "args": [s]})), ("add", "mcp.call", json!({"program": "/bin/sh", "args": [s], "tool": "add", "arguments": {"a": 2, "b": 3}}))], &["start>tools", "tools>add"]);
+    let w = wf(&[("start", "trigger.manual", json!({})), ("tools", "mcp.call", json!({"program": SH, "args": [s]})), ("add", "mcp.call", json!({"program": SH, "args": [s], "tool": "add", "arguments": {"a": 2, "b": 3}}))], &["start>tools", "tools>add"]);
     let r = ok(w, vec![]);
     assert_eq!((r[0]["tools"][0]["name"].as_str().unwrap(), r[0]["data"]["sum"].as_i64().unwrap()), ("add", 5));
 }
@@ -569,7 +580,8 @@ fn long_waits_and_approvals_are_set_aside_and_carry_on() {
     let mut asked = Vec::new();
     for _ in 0..200 {
         asked = std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).collect();
-        if !asked.is_empty() && engine::parked().len() == 1 {
+        // The question is written a moment before the run is marked as waiting.
+        if !asked.is_empty() && engine::parked().len() == 1 && store::find_run(&id).map_or(false, |r| r["status"] == "waiting") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -735,7 +747,7 @@ fn a_workflow_is_held_to_what_it_may_touch() {
     std::fs::create_dir_all(&ok_dir).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("secret.txt"), "s").unwrap();
-    let allow = |on: bool| json!({"allow": {"on": on, "folders": [ok_dir.to_string_lossy()], "programs": ["echo"], "hosts": ["*.example.com", "api.test"], "ai": false}});
+    let allow = |on: bool| json!({"allow": {"on": on, "folders": [ok_dir.to_string_lossy()], "programs": ["echo", "whoami"], "hosts": ["*.example.com", "api.test"], "ai": false}});
     let run = |nodes: &[(&str, &str, Value)], edges: &[&str], on: bool| {
         let mut w = wf(nodes, edges);
         w["settings"] = allow(on);
@@ -748,7 +760,11 @@ fn a_workflow_is_held_to_what_it_may_touch() {
     assert!(run(&[start.clone(), write(&ok_dir.join("../other/b.txt"))], &["start>w"], true).unwrap_err().contains("not allowed"));
     assert!(run(&[start.clone(), ("r", "file.read", json!({"path": other.join("secret.txt").to_string_lossy()}))], &["start>r"], true).unwrap_err().contains("not allowed to read"));
     assert!(run(&[start.clone(), ("r", "file.read", json!({"path": other.join("secret.txt").to_string_lossy()}))], &["start>r"], false).is_ok());
-    assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/echo", "args": ["hi"]}))], &["start>c"], true).is_ok());
+    #[cfg(unix)]
+    let allowed = json!({"program": "/bin/echo", "args": ["hi"]});
+    #[cfg(windows)]
+    let allowed = json!({"program": "whoami"});
+    assert!(run(&[start.clone(), ("c", "sys.command", allowed)], &["start>c"], true).is_ok());
     assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/cat", "args": ["/etc/hostname"]}))], &["start>c"], true).unwrap_err().contains("not allowed to run"));
     assert!(run(&[start.clone(), ("g", "http.request", json!({"url": "https://evil.test/x"}))], &["start>g"], true).unwrap_err().contains("not allowed to reach evil.test"));
     assert!(run(&[start.clone(), ("a", "ai.ask", json!({"prompt": "hi"}))], &["start>a"], true).unwrap_err().contains("not allowed to use AI"));
