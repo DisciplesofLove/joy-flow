@@ -73,6 +73,8 @@ pub struct Exec {
     pub steps: Vec<Value>,
     pub stop: Arc<AtomicBool>,
     pub secrets: Vec<String>,
+    /// Secrets read with `$secret.NAME` during the run; blanked from the history like the others.
+    pub revealed: Mutex<Vec<String>>,
     pub respond: Option<Sender<Value>>,
     pub result: Option<Items>,
     pub trigger_items: Items,
@@ -119,11 +121,22 @@ impl Scope for ItemScope<'_> {
             "env" => Value::Object(std::env::vars().map(|(k, v)| (k, json!(v))).collect()),
             "now" => json!(crate::clock::iso(crate::clock::now_ms())),
             "nowMs" => json!(crate::clock::now_ms()),
+            "nowLocal" => json!(crate::clock::iso_local(crate::clock::now_ms())),
+            "timestamp" => json!(crate::clock::now_ms() / 1000),
             "today" => json!(crate::clock::format(crate::clock::now_ms(), "%Y-%m-%d")),
             "run" => json!({"id": e.run_id, "mode": e.mode}),
             "workflow" => json!({"id": e.wf["id"], "name": e.wf["name"]}),
             _ => Value::Null,
         }
+    }
+    fn secret(&self, name: &str) -> Result<String, String> {
+        crate::perms::joycreate(&self.exec.wf)?;
+        let v = crate::nodes::secret(name, &crate::expr::text(&self.exec.wf["name"]))?;
+        let mut seen = self.exec.revealed.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.contains(&v) {
+            seen.push(v.clone());
+        }
+        Ok(v)
     }
     fn node(&self, name: &str) -> Value {
         let id = self.exec.wf["nodes"].as_array().into_iter().flatten().find(|n| n["name"] == name || n["id"] == name).and_then(|n| n["id"].as_str());
@@ -178,12 +191,13 @@ impl Exec {
 
     /// Blanks saved secrets out of anything that goes to the history.
     fn clean(&self, v: Value) -> Value {
-        if self.secrets.is_empty() {
+        let revealed = self.revealed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.secrets.is_empty() && revealed.is_empty() {
             return v;
         }
         let mut s = v.to_string();
         let mut hit = false;
-        for sec in &self.secrets {
+        for sec in self.secrets.iter().chain(revealed.iter()).filter(|s| !s.is_empty()) {
             let quoted = serde_json::to_string(sec).unwrap_or_default();
             let inner = &quoted[1..quoted.len() - 1];
             if s.contains(inner) {
@@ -287,6 +301,12 @@ impl Exec {
         let mut saved = Instant::now();
         loop {
             let (id, outs) = match done.take() {
+                // A step set aside that gave up (an approval nobody answered, set to fail).
+                Some((id, ports)) if ports.first().map(|(p, _)| p == nodes::FAILED).unwrap_or(false) => {
+                    let why = ports[0].1.first().map(|v| crate::expr::text(&v["error"])).unwrap_or_default();
+                    let name = self.node(&id).map(|n| crate::expr::text(&n["name"])).unwrap_or_default();
+                    return Err(format!("{name}: {why}"));
+                }
                 Some(d) => d,
                 None => {
                     let (id, inputs) = match queue.pop_front() {
@@ -420,6 +440,7 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         steps: resume.as_mut().map(|r| std::mem::take(&mut r.steps)).unwrap_or_default(),
         stop,
         secrets: Vec::new(),
+        revealed: Mutex::new(Vec::new()),
         respond: start.respond,
         result: None,
         trigger_items: given.unwrap_or(if start.data.is_empty() { vec![json!({})] } else { start.data }),
@@ -583,7 +604,23 @@ pub fn one_step(wf: Value, node: &str, items: Option<Items>, last: Option<&Value
 
 /// Starts the workflows that asked to hear about failures (an "On failure" trigger).
 fn on_failure(run: &Value) {
+    // The workflow's own handler (Settings, "When it fails, run"): it need not be switched on.
+    let failed = store::workflow(run["workflow_id"].as_str().unwrap_or(""));
+    let handler = failed.as_ref().map(|w| crate::expr::text(&w["settings"]["on_error"])).unwrap_or_default();
+    let mut told = String::new();
+    if !handler.trim().is_empty() {
+        if let Some(h) = store::workflows().into_iter().find(|w| (w["id"] == handler.trim() || w["name"] == handler.trim()) && w["id"] != run["workflow_id"]) {
+            let last = run["steps"].as_array().and_then(|s| s.last()).cloned().unwrap_or(Value::Null);
+            let data = json!({"workflow": {"id": run["workflow_id"], "name": run["workflow_name"]}, "run": {"id": run["id"], "mode": run["mode"]}, "error": run["error"], "step": last["name"],
+                "flow": run["workflow_name"], "flow_id": run["workflow_id"], "run_id": run["id"], "started_by": run["mode"]});
+            told = crate::expr::text(&h["id"]);
+            spawn(Start { workflow: h, trigger: None, mode: "error".into(), data: vec![data], respond: None, depth: 0, resume: None });
+        }
+    }
     for w in store::workflows() {
+        if w["id"] == told.as_str() {
+            continue;
+        }
         if w["active"] != true || w["id"] == run["workflow_id"] {
             continue;
         }

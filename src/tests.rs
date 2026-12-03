@@ -758,7 +758,7 @@ fn a_workflow_is_held_to_what_it_may_touch() {
     assert!(go(w, vec![]).1.unwrap_err().contains("not allowed"));
     assert_eq!(crate::perms::host_of("https://user:pw@Api.Example.com:8443/x?y"), "api.example.com");
     let needs = crate::perms::needs(&wf(&[start, ("r", "file.read", json!({"path": "~/Notes/todo.txt"})), ("g", "http.request", json!({"url": "https://api.test/v1/x"})), ("a", "ai.ask", json!({}))], &[]));
-    assert_eq!(needs, json!({"on": true, "folders": ["~/Notes"], "programs": [], "hosts": ["api.test"], "ai": true}));
+    assert_eq!(needs, json!({"on": true, "folders": ["~/Notes"], "programs": [], "hosts": ["api.test"], "ai": true, "joycreate": false}));
 }
 
 /// A stand-in line server: `answer(line so far heard)` gives what to say back (None = nothing).
@@ -967,4 +967,301 @@ fn a_plugin_is_a_step() {
     crate::plugin::add("shout", include_bytes!("../plugin-example/shout.wasm")).unwrap();
     let w = wf(&[("start", "trigger.manual", json!({})), ("p", "plugin.run", json!({"plugin": "shout", "settings": {"field": "say"}}))], &["start>p"]);
     assert_eq!(ok(w, vec![json!({"say": "well done"})]), vec![json!({"say": "WELL DONE", "words": 2})]);
+}
+
+// ---- 0.4.0: what JoyCreate's own flows had ----
+
+/// A stand-in for JoyCreate's tool door (os-tools/endpoint.json): answers each line with `answer`.
+fn fake_joycreate(dir: &std::path::Path, answer: impl Fn(&Value) -> Value + Send + 'static) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::create_dir_all(dir.join("os-tools")).unwrap();
+    std::fs::write(dir.join("os-tools").join("endpoint.json"), json!({"port": l.local_addr().unwrap().port(), "token": "tok-1", "pid": 1}).to_string()).unwrap();
+    std::env::set_var("JOY_RUST_DATA_DIR", dir);
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            use std::io::{BufRead, Write};
+            let mut line = String::new();
+            std::io::BufReader::new(s.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let reply = if req["token"] != "tok-1" { json!({"error": "bad token"}) } else { answer(&req) };
+            let mut s = s;
+            s.write_all(format!("{reply}\n").as_bytes()).unwrap();
+        }
+    });
+}
+
+#[test]
+fn expression_helpers_and_dates() {
+    let _h = test_home("helpers");
+    std::env::set_var("JOYFLOW_UTC_OFFSET", "120");
+    let w = wf(&[("start", "trigger.manual", json!({})), ("s", "data.set", json!({"keep": false, "fields": [
+        {"name": "plain", "value": "{{ $json.html.strip_html() }}"},
+        {"name": "short", "value": "{{ $json.title.truncate(9) }}"},
+        {"name": "slug", "value": "{{ $json.title.slug() }}"},
+        {"name": "is_mail", "value": "{{ $json.mail.matches(\"^[^@ ]+@[^@ ]+$\") }}"},
+        {"name": "not_mail", "value": "{{ $json.title.matches(\"^\\\\d+$\") }}"},
+        {"name": "domain", "value": "{{ $json.mail.match(\"@(.+)$\") }}"},
+        {"name": "numbers", "value": "{{ \"a1 b22 c333\".matchAll(\"\\\\d+\") }}"},
+        {"name": "later", "value": "{{ $json.when.addMinutes(90) }}"},
+        {"name": "day_before", "value": "{{ $json.when.addDays(-1).date(\"%a %d %b %Y, %H:%M\") }}"},
+        {"name": "from_seconds", "value": "{{ $json.secs.date(\"%Y-%m-%d %H:%M\") }}"},
+        {"name": "fallback", "value": "{{ $json.blank.ifEmpty(\"none\") }}"},
+        {"name": "parts", "value": "{{ \" a, ,b \".split(\",\").compact() }}"},
+        {"name": "bad_json", "value": "{{ \"{oops\".parse_json() }}"}]}))], &["start>s"]);
+    let out = ok(w, vec![json!({"html": "<h1>Hi <b>there</b></h1><script>x()</script><p>a &amp; b</p>", "title": "Hello, big World!", "mail": "terry@example.com", "when": "2026-03-01T10:00:00Z", "secs": 1772359200, "blank": "  "})]);
+    assert_eq!(out[0], json!({"plain": "Hi there a & b", "short": "Hello, bi\u{2026}", "slug": "hello-big-world", "is_mail": true, "not_mail": false, "domain": "example.com", "numbers": ["1", "22", "333"],
+        "later": "2026-03-01T13:30:00+02:00", "day_before": "Sat 28 Feb 2026, 12:00", "from_seconds": "2026-03-01 12:00", "fallback": "none", "parts": ["a", "b"], "bad_json": null}));
+    // The Dates and times step, and a pattern as a test.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("d", "data.date", json!({"value": "{{ $json.when }}", "add_minutes": -1440, "format": "%Y-%m-%d", "into": "yesterday"})),
+        ("f", "data.filter", json!({"left": "{{ $json.yesterday }}", "op": "matches", "right": "^2026-02-2\\d$"})), ("end", "logic.noop", json!({}))], &["start>d", "d>f", "f>end"]);
+    assert_eq!(ok(w, vec![json!({"when": "2026-03-01T10:00:00Z"}), json!({"when": "2026-03-05 08:00:00"})]), vec![json!({"when": "2026-03-01T10:00:00Z", "yesterday": "2026-02-28"})]);
+    std::env::remove_var("JOYFLOW_UTC_OFFSET");
+}
+
+#[test]
+fn html_is_picked_apart_with_selectors() {
+    let _h = test_home("html");
+    let page = "<html><body><h1> The  title </h1><ul><li><a class='story' href='/a'>One</a></li><li><a class='story' href='/b'>Two <i>more</i></a></li><li><a href='/c'>Other</a></li></ul><script>var x = '<h1>no</h1>'</script></body></html>";
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "html.extract", json!({"field": "body", "selectors": {"title": "h1", "first": "a.story", "links": {"css": "a.story", "attr": "href", "all": true}, "names": {"css": "li > a", "all": true}, "none": "h3"}}))], &["start>x"]);
+    let out = ok(w, vec![json!({"body": page})]);
+    assert_eq!((out[0]["title"].clone(), out[0]["first"].clone(), out[0]["links"].clone(), out[0]["names"].clone(), out[0]["none"].clone()), (json!("The title"), json!("One"), json!(["/a", "/b"]), json!(["One", "Two more", "Other"]), Value::Null));
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "html.extract", json!({"field": "body", "text_only": true}))], &["start>x"]);
+    assert_eq!(ok(w, vec![json!({"body": page})])[0]["text"], "The title One Two more Other");
+    let w = wf(&[("start", "trigger.manual", json!({})), ("x", "html.extract", json!({"selectors": {"bad": "a[["}}))], &["start>x"]);
+    assert!(go(w, vec![json!({"body": page})]).1.unwrap_err().contains("isn't a valid CSS selector"));
+}
+
+#[test]
+fn duplicates_are_remembered_across_runs_and_switch_has_more_paths() {
+    let _h = test_home("seen");
+    let w = wf(&[("start", "trigger.manual", json!({})), ("d", "data.dedupe", json!({"field": "link", "remember": true}))], &["start>d"]);
+    let links = |l: &[&str]| l.iter().map(|x| json!({"link": x})).collect::<Vec<_>>();
+    assert_eq!(ok(w.clone(), links(&["a", "b", "a"])), links(&["a", "b"]));
+    assert_eq!(ok(w.clone(), links(&["b", "c", "a", "c"])), links(&["c"]));
+    assert!(ok(w.clone(), links(&["a", "b", "c"])).is_empty());
+    // Without "remember" each run starts fresh, as before.
+    let fresh = wf(&[("start", "trigger.manual", json!({})), ("d", "data.dedupe", json!({"field": "link"}))], &["start>d"]);
+    assert_eq!(ok(fresh, links(&["a", "a", "b"])), links(&["a", "b"]));
+    // Six paths: four of its own settings and two more lines.
+    let mut nodes = vec![("start", "trigger.manual", json!({})), ("sw", "logic.switch", json!({"value": "{{ $json.k }}", "case1": "a", "case2": "b", "case3": "c", "case4": "d", "more": "e\n{{ \"f\" }}\n"}))];
+    let mut edges = vec!["start>sw"];
+    for (id, edge) in [("p1", "sw.case1>p1"), ("p5", "sw.case5>p5"), ("p6", "sw.case6>p6"), ("rest", "sw.else>rest")] {
+        nodes.push((id, "data.set", json!({"fields": [{"name": "went", "value": id}]})));
+        edges.push(edge);
+    }
+    let w = wf(&nodes, &edges);
+    let (record, r) = go(w, ["a", "e", "f", "z"].iter().map(|k| json!({"k": k})).collect());
+    r.unwrap();
+    let mut went: Vec<String> = record["steps"].as_array().unwrap().iter().filter(|s| s["node"] != "start" && s["node"] != "sw").map(|s| format!("{}:{}", s["data"]["main"][0]["k"].as_str().unwrap(), s["data"]["main"][0]["went"].as_str().unwrap())).collect();
+    went.sort();
+    assert_eq!(went, ["a:p1", "e:p5", "f:p6", "z:rest"]);
+    // If with several tests.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("f", "data.filter", json!({"conditions": [{"left": "{{ $json.n }}", "op": "gte", "right": 2}, {"left": "{{ $json.t }}", "op": "starts_with", "right": "x"}], "combine": "all pass"})), ("end", "logic.noop", json!({}))], &["start>f", "f>end"]);
+    assert_eq!(ok(w, vec![json!({"n": 1, "t": "xa"}), json!({"n": 3, "t": "xb"}), json!({"n": 5, "t": "y"})]), vec![json!({"n": 3, "t": "xb"})]);
+}
+
+#[test]
+fn an_approval_nobody_answers_declines_approves_or_fails() {
+    let _h = test_home("timeout");
+    let flow = |then: &str| wf(&[("start", "trigger.manual", json!({})), ("ask", "logic.approve", json!({"title": "Go?", "timeout_minutes": 30, "on_timeout": then})),
+        ("yes", "data.set", json!({"fields": [{"name": "went", "value": "yes"}]})), ("no", "data.set", json!({"fields": [{"name": "went", "value": "no"}]}))], &["start>ask", "ask.approved>yes", "ask.declined>no"]);
+    engine::SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut ends = Vec::new();
+    for then in ["decline", "approve", "fail"] {
+        let id = store::new_id("r");
+        let (record, _) = engine::run(Start { workflow: flow(then), trigger: None, mode: "manual".into(), data: vec![json!({"n": 1})], respond: None, depth: 0, resume: None }, id.clone(), Default::default());
+        assert_eq!(record["status"], "waiting", "{record:#}");
+        // Twenty minutes on nothing happens; after half an hour the step does what it was told.
+        let now = crate::clock::now_ms();
+        assert_eq!(crate::sched::tend_parked(now + 20 * 60_000), 0);
+        let asked: Vec<Value> = std::fs::read_dir(store::home().join("approvals")).unwrap().flatten().filter_map(|e| store::read_json(&e.path())).filter(|a| a["run"] == id.as_str()).collect();
+        let mut a = asked[0].clone();
+        a["expires"] = json!(now - 1);
+        store::write_json(&store::home().join("approvals").join(format!("{}.json", a["id"].as_str().unwrap())), &a).unwrap();
+        assert_eq!(crate::sched::tend_parked(now), 1);
+        let done = wait_for_run(&id);
+        ends.push((done["status"].as_str().unwrap().to_string(), done["result"][0]["went"].as_str().unwrap_or("").to_string(), done["error"].as_str().unwrap_or("").to_string()));
+    }
+    engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!((ends[0].0.as_str(), ends[0].1.as_str()), ("success", "no"));
+    assert_eq!((ends[1].0.as_str(), ends[1].1.as_str()), ("success", "yes"));
+    assert_eq!(ends[2].0, "error");
+    assert!(ends[2].2.contains("Nobody answered the question in time"), "{}", ends[2].2);
+}
+
+#[test]
+fn joycreate_tools_and_vault_secrets() {
+    let h = test_home("joytool");
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen = calls.clone();
+    fake_joycreate(&h.1.join("joycreate"), move |req| {
+        seen.lock().unwrap().push(req.clone());
+        match req["tool"].as_str().unwrap() {
+            "calendar_upcoming" => json!({"ok": {"events": [{"title": "Dentist"}], "days": req["args"]["days"]}}),
+            "vault_secret" if req["args"]["name"] == "API_KEY" => json!({"ok": "vault-s3cret-77"}),
+            "vault_secret" => json!({"error": "There is no secret called that, or it isn't allowed for agents and workflows."}),
+            other => json!({"error": format!("Unknown tool {other}")}),
+        }
+    });
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("t", "joy.tool", json!({"tool": "calendar_upcoming", "args": {"days": "{{ $json.days }}"}, "into": "cal"}))], &["start>t"]);
+    w["name"] = json!("Morning");
+    assert_eq!(ok(w, vec![json!({"days": 3})]), vec![json!({"days": 3, "cal": {"events": [{"title": "Dentist"}], "days": 3}})]);
+    assert_eq!(calls.lock().unwrap()[0]["client"], "Joy Flow: Morning");
+    let bad = wf(&[("start", "trigger.manual", json!({})), ("t", "joy.tool", json!({"tool": "nope", "args": {}}))], &["start>t"]);
+    assert!(go(bad, vec![json!({})]).1.unwrap_err().contains("Unknown tool nope"));
+    // A Vault secret is read through JoyCreate by name, used, and never written to the history.
+    let s = wf(&[("start", "trigger.manual", json!({})), ("k", "data.set", json!({"fields": [{"name": "auth", "value": "Bearer {{ $secret.API_KEY }}"}]}))], &["start>k"]);
+    let (record, r) = go(s, vec![json!({})]);
+    assert_eq!(r.unwrap()[0]["auth"], "Bearer vault-s3cret-77");
+    assert!(!record.to_string().contains("vault-s3cret-77"), "{record:#}");
+    let asked = calls.lock().unwrap().iter().find(|c| c["tool"] == "vault_secret").cloned().unwrap();
+    assert_eq!((asked["args"]["name"].as_str(), asked["args"]["via"].as_str()), (Some("API_KEY"), Some("Test")));
+    let none = wf(&[("start", "trigger.manual", json!({})), ("k", "data.set", json!({"fields": [{"name": "auth", "value": "{{ $secret.OTHER }}"}]}))], &["start>k"]);
+    assert!(go(none, vec![json!({})]).1.unwrap_err().contains("isn't allowed for agents"));
+    // Joy Flow's own saved secret of that name comes first, and works with JoyCreate closed.
+    crate::creds::save("OTHER", "secret", &json!({"value": "own-value-9"})).unwrap();
+    std::fs::remove_file(h.1.join("joycreate").join("os-tools").join("endpoint.json")).unwrap();
+    let own = wf(&[("start", "trigger.manual", json!({})), ("k", "data.set", json!({"fields": [{"name": "auth", "value": "{{ $secret[\"OTHER\"] }}"}]}))], &["start>k"]);
+    let (record, r) = go(own, vec![json!({})]);
+    assert_eq!(r.unwrap()[0]["auth"], "own-value-9");
+    assert!(!record.to_string().contains("own-value-9"));
+    let closed = wf(&[("start", "trigger.manual", json!({})), ("t", "joy.tool", json!({"tool": "calendar_upcoming"}))], &["start>t"]);
+    assert!(go(closed, vec![json!({})]).1.unwrap_err().contains("JoyCreate isn't running"));
+    std::env::remove_var("JOY_RUST_DATA_DIR");
+}
+
+#[test]
+fn joycreate_expressions_are_rewritten() {
+    use crate::joyflows::expression as e;
+    assert_eq!(e(" json.title | trim | default:\"x\" ").unwrap(), "$json.title.trim().ifEmpty(\"x\")");
+    assert_eq!(e("steps.Fetch.json.items[0]").unwrap(), "$node[\"Fetch\"].json.items[0]");
+    assert_eq!(e("steps[\"Get page\"].items | len").unwrap(), "$node[\"Get page\"].items.length()");
+    assert_eq!(e("json.body | strip_html | truncate:6000").unwrap(), "$json.body.strip_html().truncate(6000)");
+    assert_eq!(e("trigger.json.body.email ?? json.email ?? \"nobody\"").unwrap(), "$node[\"Start\"].json.body.email.ifEmpty($json.email.ifEmpty(\"nobody\"))");
+    assert_eq!(e("secret.API_KEY").unwrap(), "$secret.API_KEY");
+    assert_eq!(e("json.tags | split:\";\" | join").unwrap(), "$json.tags.split(\";\").compact().join(\", \")");
+    assert_eq!(e("now | date:\"%H:%M\"").unwrap(), "$nowLocal.date(\"%H:%M\")");
+    assert_eq!(e("json[\"odd key\"].list[-1] | round:2").unwrap(), "$json[\"odd key\"].list[-1].round(2)");
+    assert_eq!(e("items | len").unwrap(), "$items.length()");
+    // What isn't in JoyCreate's own small language was JavaScript there.
+    assert!(e("$json.a + 1").is_none());
+    assert!(e("json.a | nosuchfilter").is_none());
+}
+
+#[test]
+fn a_joycreate_flow_is_brought_in_and_runs_the_same() {
+    let h = test_home("joyimport");
+    let data = h.1.join("joycreate");
+    std::env::set_var("JOY_RUST_DATA_DIR", &data);
+    let flow = json!({"id": "abc123", "name": "Stories", "description": "Sorts stories.", "enabled": true, "on_error": "Tell me",
+        "steps": [
+            {"name": "Start", "kind": "manual", "params": {"sample": {"min": 10}}, "position": [0.0, 0.0]},
+            {"name": "Make", "kind": "set", "params": {"fields": {"body": "<ul><li class='s' data-n='5'>Five <b>points</b></li><li class='s' data-n='50'> Fifty</li><li class='s' data-n='70'>Seventy</li><li class='s' data-n='50'> Fifty</li></ul>", "min": "{{ trigger.json.min }}"}, "keep": false}},
+            {"name": "Pick", "kind": "extract", "params": {"field": "body", "selectors": {"titles": {"css": "li.s", "all": true}, "scores": {"css": "li.s", "attr": "data-n", "all": true}}}},
+            {"name": "Rows", "kind": "code", "params": {"language": "javascript", "code": "return items[0].titles.map((t, i) => ({ title: t, score: Number(items[0].scores[i]), min: items[0].min }));"}},
+            {"name": "Once", "kind": "dedupe", "params": {"field": "title", "remember": true}},
+            {"name": "Big?", "kind": "if", "params": {"conditions": [{"left": "{{ json.score }}", "op": "gte", "right": "{{ steps.Make.json.min }}"}, {"left": "{{ json.title | lower }}", "op": "not_contains", "right": "spam"}], "combine": "and"}},
+            {"name": "Kind", "kind": "switch", "params": {"value": "{{ json.score }}", "cases": [50, 70]}},
+            {"name": "Fifty", "kind": "set", "params": {"fields": {"label": "{{ json.title | upper | truncate:3 }}", "slug": "{{ json.title | slug }}", "n": "{{ index }}"}}, "retries": 2},
+            {"name": "Rest", "kind": "set", "params": {"fields": {"label": "{{ json.missing ?? \"other\" }}"}}, "continue_on_error": true},
+            {"name": "Small", "kind": "date", "params": {"value": "2026-03-01", "add_minutes": 60, "format": "%Y-%m-%d %H:%M", "field": "when"}, "disabled": true},
+            {"name": "Join", "kind": "merge", "params": {"mode": "append"}},
+            {"name": "Top", "kind": "sort", "params": {"field": "score", "descending": true}},
+            {"name": "Save", "kind": "file_write", "params": {"path": "out/{{ json.title | slug }}.txt", "content": "{{ json.label }}"}}
+        ],
+        "links": [{"from": "Start", "to": "Make"}, {"from": "Make", "to": "Pick"}, {"from": "Pick", "to": "Rows"}, {"from": "Rows", "to": "Once"}, {"from": "Once", "to": "Big?"},
+            {"from": "Big?", "to": "Kind"}, {"from": "Big?", "port": 1, "to": "Small"}, {"from": "Kind", "to": "Fifty"}, {"from": "Kind", "port": 2, "to": "Rest"}, {"from": "Kind", "port": 1, "to": "Rest"},
+            {"from": "Fifty", "to": "Join"}, {"from": "Rest", "to": "Join"}, {"from": "Join", "to": "Top"}, {"from": "Top", "to": "Save"}]});
+    assert!(crate::joyflows::looks_like(&flow) && !crate::n8n::looks_like(&flow));
+    let (w, said) = crate::joyflows::convert(&flow).unwrap();
+    assert_eq!(w["nodes"].as_array().unwrap().iter().map(|n| n["type"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["trigger.manual", "data.set", "html.extract", "code.js", "data.dedupe", "logic.if", "logic.switch", "data.set", "data.set", "data.date", "logic.merge", "data.sort", "file.write"]);
+    assert_eq!((w["active"].clone(), w["settings"]["on_error"].clone(), w["about"].clone()), (json!(false), json!("Tell me"), json!("Sorts stories.")));
+    assert_eq!(w["nodes"][7]["retry"]["times"], 2);
+    assert_eq!((w["nodes"][8]["on_error"].clone(), w["nodes"][9]["disabled"].clone()), (json!("continue"), json!(true)));
+    assert!(said.iter().any(|s| s.contains("switched on in JoyCreate")), "{said:?}");
+    // From its folder, with what the Remove duplicates step remembered there.
+    std::fs::create_dir_all(data.join("flows").join("flows")).unwrap();
+    std::fs::create_dir_all(data.join("flows").join("state")).unwrap();
+    std::fs::write(data.join("flows").join("flows").join("abc123.json"), flow.to_string()).unwrap();
+    std::fs::write(data.join("flows").join("state").join("abc123.json"), json!({"seen:Once": ["Five points"]}).to_string()).unwrap();
+    let lines = crate::joyflows::import_folder(&data.join("flows")).unwrap();
+    assert!(lines[0].starts_with("brought in 'Stories'"), "{lines:?}");
+    assert!(crate::joyflows::import_folder(&data.join("flows")).unwrap()[0].starts_with("already here"));
+    let saved = store::workflows().into_iter().find(|w| w["name"] == "Stories").unwrap();
+    let out = ok(saved.clone(), vec![json!({"min": 10})]);
+    // "Five points" was seen in JoyCreate; the second Fifty is a duplicate; 70 and 50 pass the test.
+    assert_eq!(out.iter().map(|i| (i["title"].as_str().unwrap(), i["label"].as_str().unwrap())).collect::<Vec<_>>(), [("Seventy", "other"), ("Fifty", "FIF\u{2026}")]);
+    assert_eq!((out[1]["slug"].clone(), out[1]["n"].clone()), (json!("fifty"), json!(0)));
+    assert_eq!(std::fs::read_to_string(data.join("flows").join("files").join("out").join("seventy.txt")).unwrap(), "other");
+    // The next run sees nothing new.
+    assert!(ok(saved, vec![json!({"min": 10})]).is_empty());
+    std::env::remove_var("JOY_RUST_DATA_DIR");
+}
+
+#[test]
+fn the_editor_answers_a_named_front_door() {
+    let _h = test_home("door");
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    std::env::set_var("JOYFLOW_ALLOW_HOST", " 5670--alice.joycreate.app , https://other.example/ ");
+    std::thread::spawn(move || crate::http::serve(port, false));
+    let call = |method: &str, path: &str, heads: &str, body: &str| -> String {
+        use std::io::{Read, Write};
+        for _ in 0..100 {
+            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                write!(s, "{method} {path} HTTP/1.1\r\n{heads}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).ok();
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        panic!("the editor didn't start");
+    };
+    assert!(call("GET", "/api/status", &format!("Host: 127.0.0.1:{port}\r\n"), "").starts_with("HTTP/1.1 200"));
+    assert!(call("GET", "/api/status", "Host: 5670--alice.joycreate.app\r\n", "").starts_with("HTTP/1.1 200"));
+    assert!(call("GET", "/api/status", "Host: OTHER.example\r\nOrigin: https://other.example\r\n", "").starts_with("HTTP/1.1 200"));
+    assert!(call("GET", "/api/status", "Host: evil.example\r\n", "").starts_with("HTTP/1.1 403"));
+    assert!(call("GET", "/api/status", "Host: 5670--alice.joycreate.app\r\nOrigin: https://evil.example\r\n", "").starts_with("HTTP/1.1 403"));
+    // The X-Joy-Flow rule stays: a change through the front door still needs it.
+    assert!(call("PUT", "/api/variables", "Host: 5670--alice.joycreate.app\r\n", "{}").starts_with("HTTP/1.1 403"));
+    assert!(call("PUT", "/api/variables", "Host: 5670--alice.joycreate.app\r\nX-Joy-Flow: 1\r\n", "{\"a\":1}").starts_with("HTTP/1.1 200"));
+    // JoyCreate's old webhook address and its ways of sending the password still work.
+    let mut w = wf(&[("in", "trigger.webhook", json!({"path": "new-signup", "secret": "pw-1"})), ("s", "data.set", json!({"fields": [{"name": "hi", "value": "{{ $json.body.name }}"}], "keep": false}))], &["in>s"]);
+    w["id"] = Value::Null;
+    w["active"] = json!(true);
+    store::save_workflow(w).unwrap();
+    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    assert!(call("POST", "/hook/new-signup", &host, "{\"name\":\"Ann\"}").starts_with("HTTP/1.1 403"));
+    for heads in ["X-Joy-Token: pw-1\r\n", "Authorization: Bearer pw-1\r\n", "X-Joy-Secret: pw-1\r\n"] {
+        let r = call("POST", "/hook/new-signup", &format!("{host}{heads}"), "{\"name\":\"Ann\"}");
+        assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"hi\":\"Ann\""), "{r}");
+    }
+    assert!(call("POST", "/webhook/new-signup?token=pw-1", &host, "{\"name\":\"Ann\"}").contains("\"hi\":\"Ann\""));
+    std::env::remove_var("JOYFLOW_ALLOW_HOST");
+    engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+fn a_feed_starts_runs_for_new_entries_only() {
+    let _h = test_home("feedtrigger");
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(2));
+    let count = n.clone();
+    let port = fake_service(move |_| {
+        let items: String = (1..=count.load(std::sync::atomic::Ordering::Relaxed)).rev().map(|i| format!("<item><title>Story {i}</title><link>https://example.com/{i}</link><guid>g{i}</guid><pubDate>Tue, 01 Dec 2026 10:0{i}:00 +0000</pubDate><description>About {i}</description></item>")).collect();
+        ("application/rss+xml".into(), format!("<rss><channel><title>T</title>{items}</channel></rss>"))
+    });
+    let node = json!({"id": "f", "params": {"url": format!("http://127.0.0.1:{port}/feed.xml")}});
+    // The first look only notes what is there.
+    assert!(crate::sched::new_entries(&node, "w1/f").unwrap().is_empty());
+    assert!(crate::sched::new_entries(&node, "w1/f").unwrap().is_empty());
+    n.store(4, std::sync::atomic::Ordering::Relaxed);
+    let fresh = crate::sched::new_entries(&node, "w1/f").unwrap();
+    assert_eq!(fresh.iter().map(|e| e["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Story 4", "Story 3"]);
+    assert_eq!((fresh[0]["id"].as_str(), fresh[0]["link"].as_str(), fresh[0]["summary"].as_str(), fresh[0]["published"].as_str()), (Some("g4"), Some("https://example.com/4"), Some("About 4"), Some("Tue, 01 Dec 2026 10:04:00 +0000")));
+    assert!(crate::sched::new_entries(&node, "w1/f").unwrap().is_empty());
+    assert!(crate::sched::new_entries(&json!({"params": {"url": "ftp://x"}}), "w1/g").is_err());
 }

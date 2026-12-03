@@ -136,6 +136,33 @@ pub fn new_mail(node: &Value, key: &str) -> Result<Vec<Value>, String> {
     result
 }
 
+/// The entries of a feed that weren't there at the last look (none on the first look,
+/// which only notes what is there). What was seen is kept in feeds.json.
+pub fn new_entries(node: &Value, key: &str) -> Result<Vec<Value>, String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let url = p(node, "url", "");
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!("'{url}' is not a feed address"));
+    }
+    let xml = match nodes::agent(&url, Duration::from_secs(60))?.get(&url).set("User-Agent", "Joy-Flow").call() {
+        Ok(r) => r.into_string().map_err(|e| format!("{url}: the answer broke off: {e}"))?,
+        Err(ureq::Error::Status(code, _)) => return Err(format!("{url} answered {code}")),
+        Err(e) => return Err(format!("can't reach {url}: {e}")),
+    };
+    let entries = crate::apps::feed(&xml);
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = store::home().join("feeds.json");
+    let mut all = store::read_json(&file).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    let first = !all[key].is_array();
+    let mut seen: Vec<String> = all[key].as_array().map(|a| a.iter().map(crate::expr::text).collect()).unwrap_or_default();
+    let fresh: Vec<Value> = entries.into_iter().filter(|e| !seen.contains(&crate::expr::text(&e["id"]))).collect();
+    seen.extend(fresh.iter().map(|e| crate::expr::text(&e["id"])));
+    let skip = seen.len().saturating_sub(2_000);
+    all[key] = json!(seen[skip..]);
+    store::write_json(&file, &all)?;
+    Ok(if first { vec![] } else { fresh })
+}
+
 type Snapshot = HashMap<String, (i64, u64)>;
 
 fn look(folder: &str, pattern: &str) -> Snapshot {
@@ -263,6 +290,22 @@ pub fn run_forever() -> ! {
                                 }
                             }
                             _ => {}
+                        }
+                    }
+                    "trigger.rss" => {
+                        let every = (p(node, "every", "15").parse::<f64>().unwrap_or(15.0) * 60.0).max(30.0);
+                        if mail.get(&key).map(|t| t.elapsed().as_secs_f64() >= every).unwrap_or(true) {
+                            mail.insert(key.clone(), Instant::now());
+                            let (w, node) = (w.clone(), node.clone());
+                            std::thread::spawn(move || match new_entries(&node, &key) {
+                                // One run per entry, oldest first.
+                                Ok(items) => {
+                                    for item in items.into_iter().rev() {
+                                        fire(&w, &node, "rss", vec![item]);
+                                    }
+                                }
+                                Err(e) => eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]),
+                            });
                         }
                     }
                     "trigger.email" => {

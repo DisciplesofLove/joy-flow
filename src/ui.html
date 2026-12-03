@@ -213,7 +213,7 @@ function addNode(k){if(!cur)return;const c=$("#canvas").getBoundingClientRect();
   sel=n.id;tab="settings";touch();draw();reveal(n)}
 function reveal(n){const c=$("#canvas").getBoundingClientRect();const x=n.pos[0]*view.z+view.x,y=n.pos[1]*view.z+view.y,w=230*view.z,h=110*view.z;
   if(x+w>c.width)view.x-=x+w-c.width+30;if(x<0)view.x-=x-30;if(y+h>c.height)view.y-=y+h-c.height+30;if(y<0)view.y-=y-30;applyView()}
-function outs(n){const k=kmap[n.type];const o=[...k.outputs];if(n.on_error=="branch")o.push("error");return o}
+function outs(n){const k=kmap[n.type];let o=[...k.outputs];if(n.type=="logic.switch"){const m=n.params.more;const extra=(Array.isArray(m)?m:String(m||"").split("\n")).map(x=>String(x).trim()).filter(x=>x);o=[...o.slice(0,4),...extra.map((_,i)=>"case"+(i+5)),"else"]}if(n.on_error=="branch")o.push("error");return o}
 function nodeH(n){if(n.type=="note")return Math.min(260,Math.max(60,24+Math.ceil(String(n.params.text||"").length/30)*19+String(n.params.text||"").split("\n").length*8));return Math.max(58,22+Math.max(outs(n).length,kmap[n.type].inputs.length)*22)}
 function portY(n,i,count){const h=nodeH(n);return count==1?h/2:18+i*((h-36)/(count-1))}
 function stepOf(id){if(!lastRun)return null;const s=(lastRun.steps||[]).filter(s=>s.node==id);return s.length?s:null}
@@ -369,6 +369,7 @@ function showSettings(){const s=cur.settings||{};const a=s.allow||{};const lines
   <label class="f">Keep this many runs in the history</label><input id="s2" type="number" value="${s.keep_runs||200}">
   <label class="f">Most steps in one run (guards against endless loops)</label><input id="s3" type="number" value="${s.max_steps||5000}">
   <label class="f"><input type="checkbox" id="s4" ${s.one_at_a_time?"checked":""}> Skip a scheduled start while an earlier run is still going</label>
+  <label class="f">When a run fails, run this workflow (name or id; empty = none)</label><input id="s5" value="${esc(s.on_error||"")}"><div class="help">It gets what failed: the workflow, the step, the error and the run. It need not be switched on.</div>
   <h4 style="margin:16px 0 0;padding:0">What this workflow may touch</h4>
   ${cur.from?`<div class="help">This workflow came in a package signed by <b>${esc(cur.from.signed_by||"someone")}</b>${cur.from.mine?" (this computer)":cur.from.known?" (a signer you know)":" (not a signer this computer knows)"}.</div>`:""}
   <label class="f"><input type="checkbox" id="a0" ${a.on?"checked":""}> Hold this workflow to the list below</label><div class="help">Off: its steps may use anything Joy Flow may use. On: a step that reaches for anything not listed fails with a plain message. Workflows that come from elsewhere start with this on.</div>
@@ -376,11 +377,12 @@ function showSettings(){const s=cur.settings||{};const a=s.allow||{};const lines
   <label class="f">Programs it may run</label><textarea id="a2">${esc(lines(a.programs))}</textarea>
   <label class="f">Web hosts it may reach (like api.example.com or *.example.com)</label><textarea id="a3">${esc(lines(a.hosts))}</textarea>
   <label class="f"><input type="checkbox" id="a4" ${a.ai?"checked":""}> It may use AI</label>
+  <label class="f"><input type="checkbox" id="a6" ${a.joycreate?"checked":""}> It may use JoyCreate's tools and read secrets ({{ $secret.NAME }})</label>
   <div style="margin-top:8px"><button id="a5">Fill in from the steps</button></div></div>
   <div style="margin-top:12px;text-align:right"><button class="primary" id="ss">Done</button></div>`);
   const L=id=>$(id).value.split("\n").map(l=>l.trim()).filter(l=>l);
-  $("#a5").onclick=async()=>{try{const nd=await api("POST","needs",cur);$("#a1").value=nd.folders.join("\n");$("#a2").value=nd.programs.join("\n");$("#a3").value=nd.hosts.join("\n");$("#a4").checked=nd.ai;$("#a0").checked=true}catch(e){fail(e)}};
-  $("#ss").onclick=()=>{cur.settings={timeout_s:+$("#s1").value||0,keep_runs:+$("#s2").value||200,max_steps:+$("#s3").value||5000,one_at_a_time:$("#s4").checked,allow:{on:$("#a0").checked,folders:L("#a1"),programs:L("#a2"),hosts:L("#a3"),ai:$("#a4").checked}};touch();closeModal()}}
+  $("#a5").onclick=async()=>{try{const nd=await api("POST","needs",cur);$("#a1").value=nd.folders.join("\n");$("#a2").value=nd.programs.join("\n");$("#a3").value=nd.hosts.join("\n");$("#a4").checked=nd.ai;$("#a6").checked=!!nd.joycreate;$("#a0").checked=true}catch(e){fail(e)}};
+  $("#ss").onclick=()=>{cur.settings={...(cur.settings||{}),on_error:$("#s5").value.trim(),timeout_s:+$("#s1").value||0,keep_runs:+$("#s2").value||200,max_steps:+$("#s3").value||5000,one_at_a_time:$("#s4").checked,allow:{on:$("#a0").checked,folders:L("#a1"),programs:L("#a2"),hosts:L("#a3"),ai:$("#a4").checked,joycreate:$("#a6").checked}};touch();closeModal()}}
 let plugins=[];async function loadPlugins(){try{plugins=await api("GET","plugins")}catch(e){plugins=[]}}
 async function showTemplates(){const ts=await api("GET","templates");const groups=[...new Set(ts.map(t=>t.group))];
   modal(`<h3 style="margin-top:0">Start from a template</h3><div class="help">Each is a working workflow to change to your needs. It arrives switched off.</div>${groups.map(g=>`<h4 style="padding:0;margin:14px 0 4px">${esc(g)}</h4>`+ts.filter(t=>t.group==g).map(t=>`<div class="kind" data-tpl="${esc(t.id)}" style="align-items:flex-start"><b style="background:var(--accent)"></b><span><b style="all:unset;font-weight:600">${esc(t.name)}</b> <span class="help">${t.steps} steps</span><div class="help">${esc(t.about)}</div></span></div>`).join("")).join("")}<div style="text-align:right;margin-top:10px"><button onclick="closeModal()">Close</button></div>`);

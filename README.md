@@ -23,10 +23,18 @@ taken from any of them. Licence: Apache-2.0 (see `LICENSE`).
     joyflow pack NAME [FILE]      a workflow as a signed package
     joyflow trust | plugin | share   signers this computer knows, plug-in steps, other computers
     joyflow mcp                   Joy Flow as an MCP tool server (stdio)
+    joyflow import --joycreate [DIR]   bring in every flow JoyCreate has saved
+    joyflow secret [set NAME VALUE | copy NAME | remove NAME]   secrets for {{ $secret.NAME }}
 
 Settings from the environment: `JOYFLOW_PORT` (default 5670), `JOYFLOW_HOME` (default
 `~/.joy/flows`), `JOYFLOW_RUNS` (runs at once, default one per processor),
-`JOYFLOW_BROWSER` (the Chromium to drive), `JOYFLOW_UTC_OFFSET`.
+`JOYFLOW_BROWSER` (the Chromium to drive), `JOYFLOW_UTC_OFFSET`, `JOYFLOW_ALLOW_HOST`
+(extra names the editor answers to, see the API rules), `JOYFLOW_BIND` (the address to
+listen on, default `127.0.0.1`).
+
+Built programs for Linux (static musl), Windows and macOS are attached to each tagged
+release (`v0.4.0` and on) with a `SHA256SUMS.txt`; `.github/workflows/release.yml` builds
+them when a `v*` tag is pushed.
 
 ## The flow format
 
@@ -59,7 +67,7 @@ Top level:
 | `edges` | The connections (below). |
 | `active` | `true` = switched on: its schedules, webhooks, forms and watchers are live. New and imported workflows start `false`. |
 | `about` | A sentence about it (optional). |
-| `settings` | Optional. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai}`. Switched on, every step is held to the list. |
+| `settings` | Optional. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai, joycreate}`. Switched on, every step is held to the list. `settings.on_error` names a workflow (name or id) to run when a run fails; it gets `{flow, flow_id, error, step, run_id, started_by}`. |
 | `id`, `created`, `updated` | Given by Joy Flow when it is saved. |
 
 A node:
@@ -67,7 +75,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 60 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 64 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -77,16 +85,20 @@ A node:
 | `pinned` | A list of items that stands in for the step's result in runs by hand (optional). |
 
 An edge is `{ "from": NODE, "out": OUTPUT, "to": NODE, "in": INPUT }`. Most steps have one
-output, `main`. If has `true` and `false`; Switch has `case1` to `case4` and `else`; Filter has `main` and
-`rejected`; Wait for approval has `approved` and `declined`; Loop has `loop` and `done`; a
+output, `main`. If has `true` and `false`; Switch has `case1` to `case4`, then `case5` and up for each line of its `more` setting, and `else`; Filter has `main` and
+`rejected`; Wait for approval has `approved` and `declined` (with `timeout_minutes` and `on_timeout`: decline, approve or fail); Loop has `loop` and `done`; a
 step with `on_error: "branch"` also has `error`. Inputs are `main`, and Merge has `a` and `b`. An edge may go backwards
 (that is how Loop works).
 
 Data moves as items: a list of JSON objects. A step gets the items of the step before it and
 gives items on. An output with no items starts nothing.
 
-Kinds of step, by `type` prefix: `trigger.*` (manual, schedule, form, webhook, files, watch,
-email, start, error, flow), `data.*`, `logic.*`, `code.js`, `flow.*`, `http.request`,
+Kinds of step, by `type` prefix: `trigger.*` (manual, schedule, form, webhook, rss, files,
+watch, email, start, error, flow), `data.*` (with `data.date`, and `data.dedupe` whose
+`remember` keeps what it has seen from run to run), `logic.*`, `code.js`, `flow.*`,
+`http.request`, `html.extract` (parts of a page by CSS selector:
+`{field, selectors: {title: "h1", links: {css: "a", attr: "href", all: true}}, text_only}`),
+`joy.tool` (a JoyCreate tool by name with JSON `args`),
 `file.*`, `sys.*`, `ai.*` (ask, classify, extract, agent, atom), `mcp.call`, `app.call`,
 `email.*`, `db.postgres`, `s3.object`, `git.run`, `browser.page`, `web.read`, `rss.read`,
 `plugin.run`, `remote.run`, `craft.tool`, `note`.
@@ -95,21 +107,39 @@ email, start, error, flow), `data.*`, `logic.*`, `code.js`, `flow.*`, `http.requ
 
 Inside `{{ }}`: `$json` (the current item), `$index`, `$items`, `$node["id"]` or `$("id")`
 (another step's result), `$vars` (saved variables), `$env`, `$now`, `$run`, `$workflow`,
-`$trigger`; `+ - * / %`, comparisons, `&& || ?? ?:`; text and list methods
-(`.upper()`, `.split(",")`, `.length` and so on).
+`$trigger`, `$nowLocal`, `$timestamp`, `$secret.NAME`; `+ - * / %`, comparisons,
+`&& || ?? ?:`; text and list methods (`.upper()`, `.split(",")`, `.length` and so on).
+
+Also: `.strip_html()`, `.truncate(N)`, `.slug()`, `.urlencode()`, `.matches("regex")`,
+`.match("regex")`, `.matchAll("regex")`, `.replacePattern("regex", "with")`,
+`.parse_json()`, `.asNumber()`, `.ifEmpty("x")`, `.compact()`; dates:
+`.date("%Y-%m-%d %H:%M")` (strftime codes), `.addMinutes(N)`, `.addHours(N)`,
+`.addDays(N)`, `.addWeeks(N)`, `.toMs()`. If and Filter have a `matches` test.
+
+`$secret.NAME` is a saved secret: one of Joy Flow's own (`joyflow secret set NAME VALUE`),
+or else one from JoyCreate's Vault, asked for through JoyCreate's tool door (tool
+`vault_secret`, args `{name, via}`), so JoyCreate decides and logs each read. A secret's
+value is blanked out of the run history. With an allow-list on, the workflow needs
+`joycreate: true` to use `$secret` from the Vault or `joy.tool`.
 
 ### Other files Joy Flow reads on import
 
 `POST /api/workflows` and `joyflow import` also take a signed package (made by
 `joyflow pack`; a changed package is refused and the signer is shown) and a file exported
 from n8n (about 40 node types are translated; what has no match becomes a pass-through step
-with a note saying what it was).
+with a note saying what it was), and a flow saved by JoyCreate
+(`{name, steps, links}`): all its kinds of step are translated, its `{{ json.x | trim }}`
+expressions are rewritten to Joy Flow's, and it arrives switched off with
+`from: {app: "JoyCreate", id, was_on}`. `joyflow import --joycreate` brings in the whole
+folder once, with what each flow's Remove duplicates and feed steps had already seen.
 
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
 
 - The `Host` must be this computer; calls from pages of other origins are refused.
+  `JOYFLOW_ALLOW_HOST=5670--alice.joycreate.app` (a comma list) adds names it also answers
+  to, for a front door in the cloud. The header rule below stays.
 - Every call that changes something (POST, PUT, DELETE under `/api/`) needs the header
   `X-Joy-Flow: 1`. A web page from elsewhere can't send it.
 - Errors come back as `{"error": "..."}` with 400, 403 or 404.
@@ -154,7 +184,7 @@ Not under `/api/`, and without the header:
 
 | Address | What it does |
 |---|---|
-| `ANY /webhook/PATH` | Starts the switched-on workflow whose "When a web address is called" step has that path. The call's body, query and headers arrive as the item. Answers when the run finishes (or at once, if the step says so) with what "Answer / Return" set. A step may ask for a secret. |
+| `ANY /webhook/PATH`, `/hook/PATH` | Starts the switched-on workflow whose "When a web address is called" step has that path. The call's body, query and headers arrive as the item. Answers when the run finishes (or at once, if the step says so) with what "Answer / Return" set. A step may ask for a secret, sent as `X-Joy-Secret`, `X-Joy-Token`, `?secret=`, `?token=` or `Authorization: Bearer`. |
 | `ANY /webhook-test/PATH` | The same for a workflow that is not switched on, for trying it out. |
 | `GET /form/PATH`, `POST /form/PATH` | The web form of "When a form is filled in". |
 | `/api/peer/hello`, `/run`, `/step` | Only when sharing is on (`joyflow share on`): another computer's "Run on another computer" step, with `Authorization: Bearer` and the sharing password. With sharing on Joy Flow listens on the network, but outsiders get these three addresses and nothing else. |
@@ -183,11 +213,11 @@ get_run.
   `plugin-example/` is a whole one. `pack.rs`: signed packages (Ed25519). `peer.rs`: other
   computers. `perms.rs`: what a workflow may touch. `browser.rs`: drives Chromium over
   DevTools. `watch.rs`, `mail.rs`, `pg.rs`, `apps.rs`, `n8n.rs`, `templates.rs`,
-  `mcpserver.rs`.
+  `mcpserver.rs`, `joyflows.rs` (JoyCreate's flows), `clock.rs`.
 
 ## Tests
 
-`cargo test` (54 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (63 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

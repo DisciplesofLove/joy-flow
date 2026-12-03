@@ -95,6 +95,15 @@ pub fn ai(exec: &Exec) -> Result<(), String> {
     }
 }
 
+/// JoyCreate's tools and secrets (`joy.tool`, `{{ $secret.NAME }}`).
+pub fn joycreate(wf: &Value) -> Result<(), String> {
+    let a = &wf["settings"]["allow"];
+    if a["on"] == true && a["joycreate"] != true {
+        return Err("this workflow is not allowed to use JoyCreate's tools or read secrets (see Settings, What this workflow may touch)".into());
+    }
+    Ok(())
+}
+
 /// What a workflow's steps would need, read off its settings: a first guess for the list.
 pub fn needs(wf: &Value) -> Value {
     let (mut folders, mut programs, mut hosts, mut ai) = (Vec::new(), Vec::new(), Vec::new(), false);
@@ -124,7 +133,7 @@ pub fn needs(wf: &Value) -> Value {
                 add(&mut folders, if s("to").contains("{{") { dir(s("to")) } else { s("to") });
             }
             "sys.command" => add(&mut programs, s("program")),
-            "http.request" | "web.read" | "rss.read" | "browser.page" => add(&mut hosts, host_of(&s("url"))),
+            "http.request" | "web.read" | "rss.read" | "trigger.rss" | "browser.page" => add(&mut hosts, host_of(&s("url"))),
             _ => {}
         }
         if t == "browser.page" {
@@ -142,5 +151,6 @@ pub fn needs(wf: &Value) -> Value {
         }
         ai |= t.starts_with("ai.");
     }
-    serde_json::json!({"on": true, "folders": folders, "programs": programs, "hosts": hosts, "ai": ai})
+    let joycreate = wf["nodes"].as_array().into_iter().flatten().any(|n| n["type"] == "joy.tool" || n["params"].to_string().contains("$secret"));
+    serde_json::json!({"on": true, "folders": folders, "programs": programs, "hosts": hosts, "ai": ai, "joycreate": joycreate})
 }
