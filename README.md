@@ -33,7 +33,7 @@ Settings from the environment: `JOYFLOW_PORT` (default 5670), `JOYFLOW_HOME` (de
 listen on, default `127.0.0.1`).
 
 Built programs for Linux (static musl), Windows and macOS are attached to each tagged
-release (`v0.4.0` and on) with a `SHA256SUMS.txt`; `.github/workflows/release.yml` builds
+release (`v0.4.1` and on) with a `SHA256SUMS.txt`; `.github/workflows/release.yml` builds
 them when a `v*` tag is pushed.
 
 ## The flow format

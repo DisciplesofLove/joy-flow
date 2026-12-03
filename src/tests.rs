@@ -156,6 +156,8 @@ fn a_failing_step_stops_continues_or_branches_and_retries() {
     assert!(r[0]["fixed"] == true && r[0]["input"]["x"] == 1);
 }
 
+// Starts /bin/sh and other Unix programs.
+#[cfg(unix)]
 #[test]
 fn files_commands_and_expressions_across_steps() {
     let h = test_home("files");
@@ -183,6 +185,8 @@ fn files_commands_and_expressions_across_steps() {
     assert!(t.elapsed().as_secs() < 5);
 }
 
+// Starts /bin/sh and other Unix programs.
+#[cfg(unix)]
 #[test]
 fn slow_steps_work_on_items_side_by_side() {
     let _h = test_home("parallel");
@@ -303,6 +307,8 @@ fn saving_checks_the_workflow() {
     assert!(store::delete_workflow(w["id"].as_str().unwrap()));
 }
 
+// Starts /bin/sh and other Unix programs.
+#[cfg(unix)]
 #[test]
 fn an_mcp_tool_server_is_called() {
     let h = test_home("mcp");
@@ -748,6 +754,7 @@ fn a_workflow_is_held_to_what_it_may_touch() {
     assert!(run(&[start.clone(), write(&ok_dir.join("../other/b.txt"))], &["start>w"], true).unwrap_err().contains("not allowed"));
     assert!(run(&[start.clone(), ("r", "file.read", json!({"path": other.join("secret.txt").to_string_lossy()}))], &["start>r"], true).unwrap_err().contains("not allowed to read"));
     assert!(run(&[start.clone(), ("r", "file.read", json!({"path": other.join("secret.txt").to_string_lossy()}))], &["start>r"], false).is_ok());
+    #[cfg(unix)]
     assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/echo", "args": ["hi"]}))], &["start>c"], true).is_ok());
     assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/cat", "args": ["/etc/hostname"]}))], &["start>c"], true).unwrap_err().contains("not allowed to run"));
     assert!(run(&[start.clone(), ("g", "http.request", json!({"url": "https://evil.test/x"}))], &["start>g"], true).unwrap_err().contains("not allowed to reach evil.test"));
