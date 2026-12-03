@@ -5,7 +5,9 @@
 //!   joyflow list                        the saved workflows
 //!   joyflow runs [WORKFLOW]             the latest runs
 //!   joyflow show RUN                    one run, step by step
-//!   joyflow import FILE                 save a workflow file, a signed package or an n8n export (it arrives switched off)
+//!   joyflow import FILE                 save a workflow file, a signed package, an n8n export or a JoyCreate flow (it arrives switched off)
+//!   joyflow import --joycreate [DIR]    bring in every flow JoyCreate's own engine saved (DIR: its flows folder)
+//!   joyflow secret [set NAME VALUE | copy NAME | remove NAME]   values steps read as {{ $secret.NAME }}
 //!   joyflow export WORKFLOW             print a workflow
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
 //!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
@@ -28,6 +30,7 @@ mod creds;
 mod engine;
 mod expr;
 mod http;
+mod joyflows;
 mod mail;
 mod n8n;
 mod net;
@@ -129,6 +132,14 @@ fn real_main() -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&store::find_run(&arg(1)?).ok_or("there is no such run")?).unwrap_or_default());
             Ok(())
         }
+        "import" if arg(1)? == "--joycreate" => {
+            // Everything JoyCreate's own engine saved, with what its steps remembered.
+            let dir = args.get(2).map(std::path::PathBuf::from).unwrap_or_else(|| store::joycreate_data().join("flows"));
+            for line in joyflows::import_folder(&dir)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         "import" => {
             let mut w = store::read_json(std::path::Path::new(&arg(1)?)).ok_or("that file is not a workflow (not valid JSON)")?;
             if pack::looks_like(&w) {
@@ -136,6 +147,13 @@ fn real_main() -> Result<(), String> {
                 w = ours;
                 eprintln!("a signed package, {} '{}'; nothing was changed since it was signed", if from["known"] == true { "from a signer you know:" } else { "from someone this computer doesn't know yet, who calls themself" }, expr::text(&from["signed_by"]));
                 eprintln!("  signer's key: {}", expr::text(&from["key"]));
+            } else if joyflows::looks_like(&w) {
+                let (ours, remarks) = joyflows::convert(&w)?;
+                w = ours;
+                eprintln!("this is a JoyCreate flow; it was turned into a Joy Flow workflow");
+                for r in remarks {
+                    eprintln!("  note: {r}");
+                }
             } else if w["settings"]["allow"]["on"] != true && !n8n::looks_like(&w) {
                 w["settings"]["allow"] = perms::needs(&w);
             }
@@ -152,6 +170,32 @@ fn real_main() -> Result<(), String> {
             w["active"] = json!(false);
             let w = store::save_workflow(w)?;
             println!("saved '{}' as {} (switched off)", expr::text(&w["name"]), expr::text(&w["id"]));
+            Ok(())
+        }
+        "secret" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("set") => {
+                    creds::save(&arg(2)?, "secret", &json!({"value": arg(3)?}))?;
+                    println!("saved the secret {}", arg(2)?);
+                }
+                // A one-time copy out of JoyCreate's Vault (JoyCreate must be open; its rules decide).
+                Some("copy") => {
+                    let name = arg(2)?;
+                    let v = match nodes::joycreate_tool("vault_secret", &json!({"name": name, "via": "Joy Flow (copy)"}), "Joy Flow", std::time::Duration::from_secs(20))? {
+                        Value::String(s) => s,
+                        v if v["value"].is_string() => expr::text(&v["value"]),
+                        _ => return Err(format!("JoyCreate's Vault has no secret called {name} that workflows may use")),
+                    };
+                    creds::save(&name, "secret", &json!({"value": v}))?;
+                    println!("copied the secret {name} from JoyCreate's Vault");
+                }
+                Some("remove") => println!("{}", if creds::delete(&arg(2)?) { "removed" } else { "there is no such secret" }),
+                _ => {
+                    for c in creds::list().as_array().into_iter().flatten().filter(|c| c["kind"] == "secret") {
+                        println!("{}", expr::text(&c["name"]));
+                    }
+                }
+            }
             Ok(())
         }
         "pack" => {
@@ -315,6 +359,8 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow run WORKFLOW [--data JSON] [--steps]   run now; WORKFLOW is a file, a name or an id");
             println!("  joyflow list | runs [WORKFLOW] | show RUN");
             println!("  joyflow import FILE | export WORKFLOW | on WORKFLOW | off WORKFLOW");
+            println!("  joyflow import --joycreate [DIR]     every flow JoyCreate's own engine saved");
+            println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
             println!("  joyflow steps                       the kinds of step");
             println!("  joyflow signin list | set NAME KIND field=value... | remove NAME");

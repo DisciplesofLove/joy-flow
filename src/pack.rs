@@ -116,7 +116,7 @@ mod tests {
         assert!(looks_like(&pkg) && !pkg.to_string().contains("secret"));
         let (w, from) = open(&pkg).unwrap();
         assert_eq!((w["name"].as_str(), w["active"].as_bool(), w["id"].is_null()), (Some("Tidy"), Some(false), true));
-        assert_eq!(w["settings"]["allow"], json!({"on": true, "folders": ["~/Notes"], "programs": [], "hosts": [], "ai": false}));
+        assert_eq!(w["settings"]["allow"], json!({"on": true, "folders": ["~/Notes"], "programs": [], "hosts": [], "ai": false, "joycreate": false}));
         assert_eq!((from["mine"].as_bool(), from["known"].as_bool()), (Some(true), Some(true)));
         // The same key signs next time.
         assert_eq!(pack(&wf).unwrap()["key"], pkg["key"]);

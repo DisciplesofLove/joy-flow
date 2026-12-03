@@ -78,6 +78,8 @@ pub fn kinds() -> Value {
          "help": "port is usually 5432. tls: yes to encrypt the connection (needed by most hosted databases), no for a database on this computer."},
         {"kind": "joyflow", "label": "Another computer running Joy Flow", "fields": ["url", "token"],
          "help": "url: that computer's address, e.g. http://192.168.1.20:5670. token: the pairing key shown in its Settings."},
+        {"kind": "secret", "label": "Secret (a value steps read as {{ $secret.NAME }})", "fields": ["value"],
+         "help": "The name you save it under is the NAME. With JoyCreate open, secrets in its Vault that agents may use can be read the same way without copying them here."},
         {"kind": "other", "label": "Other (your own fields)", "fields": []}
     ])
 }

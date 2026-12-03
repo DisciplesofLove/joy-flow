@@ -107,7 +107,13 @@ const UI: &str = include_str!("ui.html");
 pub fn serve(port: u16, open: bool) -> Result<(), String> {
     // Sharing with other computers needs the network; they are then answered at /api/peer/ only.
     let shared = crate::peer::settings()["on"] == true;
-    let addr = if open || shared { "0.0.0.0" } else { "127.0.0.1" };
+    // A cloud workspace's front door may sit on another address: JOYFLOW_BIND says where to listen.
+    let bind = std::env::var("JOYFLOW_BIND").ok().filter(|b| !b.trim().is_empty());
+    let addr = match &bind {
+        Some(b) => b.trim(),
+        None if open || shared => "0.0.0.0",
+        None => "127.0.0.1",
+    };
     let listener = TcpListener::bind((addr, port)).map_err(|e| format!("can't listen on {addr}:{port}: {e} (is Joy Flow already running?)"))?;
     let stale = store::close_stale_runs();
     engine::SERVING.store(true, Ordering::Relaxed);
@@ -141,24 +147,30 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
             Err((status, why)) => fail(stream, status, &why),
         };
     }
-    // Unless started with --open, only this computer may use anything else.
-    if !open && !stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false) {
+    // Unless started with --open, only this computer may use anything else. A front door named in
+    // JOYFLOW_ALLOW_HOST (a cloud workspace's own address) is the one exception.
+    let host = req.headers.get("host").cloned().unwrap_or_default().to_lowercase();
+    let extra = allowed_hosts();
+    let through_door = extra.iter().any(|h| *h == host);
+    if !open && !through_door && !stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false) {
         return fail(stream, 403, "Only Joy Flow's sharing address answers other computers.");
     }
-    if let Some(rest) = path.strip_prefix("/webhook-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/webhook/").map(|r| (r, false))) {
+    // /hook/ is the address JoyCreate's own flows had; it still works.
+    if let Some(rest) = path.strip_prefix("/webhook-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/webhook/").map(|r| (r, false))).or_else(|| path.strip_prefix("/hook/").map(|r| (r, false))) {
         return webhook(stream, &req, rest.0, rest.1);
     }
     if let Some(rest) = path.strip_prefix("/form-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/form/").map(|r| (r, false))) {
         return form(stream, &req, rest.0, rest.1);
     }
     // Everything else is for this computer's own editor.
-    let host = req.headers.get("host").cloned().unwrap_or_default();
-    let mine = [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    let mut mine = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    mine.extend(extra);
     if !open && !mine.contains(&host) {
-        return fail(stream, 403, "Joy Flow's editor only answers on this computer.");
+        return fail(stream, 403, "Joy Flow's editor only answers on this computer. (A cloud front door's host name goes in JOYFLOW_ALLOW_HOST.)");
     }
     if let Some(origin) = req.headers.get("origin") {
-        if !open && !mine.iter().any(|m| *origin == format!("http://{m}")) {
+        let origin = origin.to_lowercase();
+        if !open && !mine.iter().any(|m| origin == format!("http://{m}") || origin == format!("https://{m}")) {
             return fail(stream, 403, "Another web page may not use Joy Flow.");
         }
     }
@@ -175,6 +187,12 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
         Ok((status, v)) => reply(stream, status, &v),
         Err((status, why)) => fail(stream, status, &why),
     }
+}
+
+/// Extra host names the editor answers to, from JOYFLOW_ALLOW_HOST (comma separated, for
+/// example `5670--alice.joycreate.app`). The X-Joy-Flow rule stays as it is.
+fn allowed_hosts() -> Vec<String> {
+    std::env::var("JOYFLOW_ALLOW_HOST").unwrap_or_default().split(',').map(|h| h.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase()).filter(|h| !h.is_empty()).collect()
 }
 
 type Api = Result<(u16, Value), (u16, String)>;
@@ -213,6 +231,13 @@ fn api(req: &Req) -> Api {
                 let (ours, said) = crate::n8n::convert(&w).map_err(bad)?;
                 w = ours;
                 remarks = said;
+            }
+            if crate::joyflows::looks_like(&w) {
+                // A flow from JoyCreate's own engine: the person's own, so it isn't held to a list.
+                let (ours, said) = crate::joyflows::convert(&w).map_err(bad)?;
+                w = ours;
+                remarks = said;
+                arrived = false;
             }
             if arrived && w["settings"]["allow"]["on"] != true {
                 // A workflow from elsewhere is held to what its steps say they need.
@@ -495,8 +520,32 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let Some((wf, node)) = found else {
         return fail(stream, 404, if test { "No workflow has this webhook address." } else { "No switched-on workflow has this webhook address." });
     };
-    let secret = node["params"]["secret"].as_str().unwrap_or("");
-    if !secret.is_empty() && req.headers.get("x-joy-secret").map(|s| s.as_str()) != Some(secret) && req.query.get("secret").map(|s| s.as_str()) != Some(secret) {
+    // The secret may be typed, or named: {{ $secret.NAME }}.
+    let secret = match node["params"]["secret"].as_str().unwrap_or("") {
+        s if s.contains("{{") => {
+            struct S(String);
+            impl crate::expr::Scope for S {
+                fn var(&self, _: &str) -> Value {
+                    Value::Null
+                }
+                fn node(&self, _: &str) -> Value {
+                    Value::Null
+                }
+                fn secret(&self, name: &str) -> Result<String, String> {
+                    crate::nodes::secret(name, &self.0)
+                }
+            }
+            match crate::expr::fill(s, &S(crate::expr::text(&wf["name"]))) {
+                Ok(v) => crate::expr::text(&v),
+                Err(e) => return fail(stream, 500, &format!("This webhook's secret can't be read: {e}")),
+            }
+        }
+        s => s.to_string(),
+    };
+    let secret = secret.as_str();
+    let sent = |v: Option<&String>| v.map(|s| s.as_str()) == Some(secret);
+    let bearer = req.headers.get("authorization").and_then(|a| a.strip_prefix("Bearer ")).map(|t| t.trim() == secret).unwrap_or(false);
+    if !secret.is_empty() && !sent(req.headers.get("x-joy-secret")) && !sent(req.headers.get("x-joy-token")) && !sent(req.query.get("secret")) && !sent(req.query.get("token")) && !bearer {
         return fail(stream, 403, "The secret is missing or wrong.");
     }
     let body: Value = if req.body.is_empty() {
@@ -506,8 +555,15 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     };
     let mut headers = req.headers.clone();
     headers.remove("x-joy-secret");
+    headers.remove("x-joy-token");
+    if !secret.is_empty() {
+        headers.remove("authorization");
+    }
     let mut query = req.query.clone();
     query.remove("secret");
+    if !secret.is_empty() {
+        query.remove("token");
+    }
     let data = vec![json!({"method": req.method, "path": rest, "query": query, "headers": headers, "body": body})];
     let at_once = node["params"]["respond"] == "at once";
     let (tx, rx) = std::sync::mpsc::channel();

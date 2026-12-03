@@ -29,7 +29,7 @@ fn k(ty: &'static str, label: &'static str, group: &'static str, about: &'static
     Kind { ty, label, group, about, trigger: inputs.is_empty(), inputs, outputs, params }
 }
 
-const OPS: [&str; 15] = ["is true", "equals", "does not equal", "contains", "does not contain", "starts with", "ends with", "is greater than", "is less than", "is at least", "is at most", "is empty", "is not empty", "is one of", "is false"];
+const OPS: [&str; 16] = ["is true", "equals", "does not equal", "contains", "does not contain", "starts with", "ends with", "is greater than", "is less than", "is at least", "is at most", "is empty", "is not empty", "is one of", "is false", "matches"];
 
 pub fn kinds() -> &'static Vec<Kind> {
     static K: OnceLock<Vec<Kind>> = OnceLock::new();
@@ -39,6 +39,8 @@ pub fn kinds() -> &'static Vec<Kind> {
                 json!({"name": "left", "label": "Value", "kind": "text", "default": "{{ $json.field }}", "help": "What to look at, usually a field of the item."}),
                 json!({"name": "op", "label": "Test", "kind": "choice", "options": OPS, "default": "equals"}),
                 json!({"name": "right", "label": "Compare with", "kind": "text", "default": ""}),
+                json!({"name": "conditions", "label": "More tests (optional)", "kind": "json", "default": [], "help": "A list like [{\"left\": \"{{ $json.score }}\", \"op\": \"is at least\", \"right\": 10}]. When it has entries, they are used instead of the test above."}),
+                json!({"name": "combine", "label": "More tests pass when", "kind": "choice", "options": ["all pass", "any passes"], "default": "all pass"}),
             ];
             p.extend(extra.as_array().cloned().unwrap_or_default());
             Value::Array(p)
@@ -88,6 +90,9 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "containing", "label": "Only when sender or subject contains (optional)", "kind": "text", "default": ""},
                 {"name": "every", "label": "Look every (minutes)", "kind": "number", "default": 5},
                 {"name": "most", "label": "Most messages at once", "kind": "number", "default": 20}])),
+            k("trigger.rss", "When a feed has something new", "Start", "Looks at an RSS or Atom feed and starts once for each new entry (title, link, id, published, summary). The first look only notes what is there.", NONE, M, json!([
+                {"name": "url", "label": "Feed address", "kind": "text", "default": "https://example.com/feed.xml"},
+                {"name": "every", "label": "Look every (minutes)", "kind": "number", "default": 15}])),
             k("trigger.start", "When the computer starts", "Start", "Starts once each time Joy Flow starts (at sign-in).", NONE, M, json!([])),
             k("trigger.error", "When a workflow fails", "Start", "Starts when another workflow ends with an error, with what went wrong.", NONE, M, json!([
                 {"name": "workflow", "label": "Only this workflow (name or id)", "kind": "text", "default": "", "help": "Empty = any workflow."}])),
@@ -107,7 +112,17 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "count", "label": "How many", "kind": "number", "default": 10},
                 {"name": "from", "label": "From", "kind": "choice", "options": ["the start", "the end"], "default": "the start"}])),
             k("data.dedupe", "Remove duplicates", "Data", "Drops items that repeat (whole item, or the same value in one field).", M, M, json!([
-                {"name": "field", "label": "Field (empty = whole item)", "kind": "text", "default": ""}])),
+                {"name": "field", "label": "Field (empty = whole item)", "kind": "text", "default": ""},
+                {"name": "remember", "label": "Also drop what earlier runs already saw", "kind": "yes", "default": false, "help": "Keeps the last 5,000 values it has seen for this step."}])),
+            k("html.extract", "Pick parts out of a web page", "Data", "Reads HTML in a field and picks parts out with CSS selectors, or gives its plain words.", M, M, json!([
+                {"name": "field", "label": "Field with the HTML", "kind": "text", "default": "body"},
+                {"name": "selectors", "label": "What to pick", "kind": "json", "default": {"title": "h1", "links": {"css": "a", "attr": "href", "all": true}}, "help": "name: \"css selector\" gives the first match's words. {css, attr, all} picks an attribute, or every match as a list."},
+                {"name": "text_only", "label": "Just the plain words (into 'text')", "kind": "yes", "default": false}])),
+            k("data.date", "Dates and times", "Data", "Puts a date in a field: now or a date you give, moved by some minutes, written the way you say.", M, M, json!([
+                {"name": "value", "label": "Date (empty = now)", "kind": "text", "default": ""},
+                {"name": "add_minutes", "label": "Add minutes (negative goes back)", "kind": "number", "default": 0},
+                {"name": "format", "label": "Written as", "kind": "text", "default": "%Y-%m-%d %H:%M", "help": "%Y year, %m month, %d day, %H hour, %M minute, %S second, %a day name, %b month name."},
+                {"name": "into", "label": "Field to put it in", "kind": "text", "default": "date"}])),
             k("data.split", "Split a list into items", "Data", "Turns a list inside each item into one item per entry.", M, M, json!([
                 {"name": "field", "label": "Field holding the list", "kind": "text", "default": "items"},
                 {"name": "keep", "label": "Carry the other fields along", "kind": "yes", "default": false}])),
@@ -138,7 +153,8 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "case1", "label": "Path 1 when it equals", "kind": "text", "default": ""},
                 {"name": "case2", "label": "Path 2 when it equals", "kind": "text", "default": ""},
                 {"name": "case3", "label": "Path 3 when it equals", "kind": "text", "default": ""},
-                {"name": "case4", "label": "Path 4 when it equals", "kind": "text", "default": ""}])),
+                {"name": "case4", "label": "Path 4 when it equals", "kind": "text", "default": ""},
+                {"name": "more", "label": "More paths (one value per line)", "kind": "long", "default": "", "help": "Each line adds a path: the first line is path 5, the next path 6, and so on."}])),
             k("logic.merge", "Merge", "Logic", "Brings two paths back together.", &["a", "b"], M, json!([
                 {"name": "how", "label": "How", "kind": "choice", "options": ["one after the other", "pair up by position", "pair up by a field", "wait, then pass A on"], "default": "one after the other"},
                 {"name": "field", "label": "Field to pair by", "kind": "text", "default": "id", "show": {"how": "pair up by a field"}}])),
@@ -151,7 +167,9 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "title", "label": "Question", "kind": "text", "default": "Approve this?"},
                 {"name": "message", "label": "Details", "kind": "long", "default": "{{ $json }}"},
                 {"name": "ask", "label": "Ask through", "kind": "choice", "options": ["Joy Flow's Approvals page", "Joy Guard (the desktop asks; waits up to an hour)"], "default": "Joy Flow's Approvals page"},
-                {"name": "timeout_hours", "label": "Decline by itself after (hours, 0 = never)", "kind": "number", "default": 0}])),
+                {"name": "timeout_hours", "label": "Stop waiting after (hours, 0 = never)", "kind": "number", "default": 0},
+                {"name": "timeout_minutes", "label": "...plus minutes", "kind": "number", "default": 0},
+                {"name": "on_timeout", "label": "When nobody answered in time", "kind": "choice", "options": ["decline", "approve", "fail"], "default": "decline"}])),
             k("code.js", "Code (JavaScript)", "Data", "Your own JavaScript on the items. It runs in a closed box: no files, no network, no programs.", M, M, json!([
                 {"name": "mode", "label": "Run", "kind": "choice", "options": ["once for all items", "once per item"], "default": "once for all items"},
                 {"name": "code", "label": "Code", "kind": "code", "default": "// items is the list of items. Return a list of objects.\nreturn items.map(item => ({ ...item, checked: true }));", "help": "Per item: use item (or $json) and return an object. Also there: $input.all(), $vars, $trigger, console.log."}])),
@@ -178,6 +196,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 60},
                 {"name": "fail", "label": "Fail on an error status (400 and up)", "kind": "yes", "default": true},
                 {"name": "save_to", "label": "Save the answer to a file (optional)", "kind": "text", "default": ""},
+                {"name": "give", "label": "Give back", "kind": "choice", "options": ["the whole answer", "just the body"], "default": "the whole answer", "help": "The whole answer has status, headers and body. Just the body: an object becomes the item, a list becomes one item per entry."},
                 at_once.clone()])),
             k("file.read", "Read a file", "Files", "Reads a file's text (or its bytes as base64).", M, M, json!([
                 {"name": "path", "label": "File", "kind": "text", "default": "~/Documents/notes.txt"},
@@ -206,7 +225,8 @@ pub fn kinds() -> &'static Vec<Kind> {
                 at_once.clone()])),
             k("sys.notify", "Show a notification", "System", "Shows a notification on the desktop.", M, M, json!([
                 {"name": "title", "label": "Title", "kind": "text", "default": "Joy Flow"},
-                {"name": "body", "label": "Message", "kind": "text", "default": "{{ $json.message }}"}])),
+                {"name": "body", "label": "Message", "kind": "text", "default": "{{ $json.message }}"},
+                {"name": "once", "label": "Only once, not once per item", "kind": "yes", "default": false}])),
             k("sys.open", "Open in the Browser", "System", "Opens a web address (or a file) in the Browser.", M, M, json!([
                 {"name": "url", "label": "Address", "kind": "text", "default": "https://example.com"}])),
             k("ai.ask", "Ask the local AI", "AI", "Asks the model running on this computer (Joy Engine). Nothing leaves the computer unless you point it elsewhere.", M, M, json!([
@@ -220,7 +240,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 1024},
                 {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0.2},
                 {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600},
-                {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1}])),
+                {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1},
+                {"name": "once", "label": "Ask once for all items (the prompt can use {{ $items }})", "kind": "yes", "default": false, "help": "Gives one item holding the answer."}])),
+            k("joy.tool", "Use a JoyCreate tool", "AI", "Calls one of JoyCreate's own tools by name (calendar, email drafts, documents, web scraping, CRM and more) with the settings it takes. JoyCreate must be open.", M, M, json!([
+                {"name": "tool", "label": "Tool", "kind": "text", "default": "calendar_upcoming"},
+                {"name": "args", "label": "What the tool takes", "kind": "json", "default": {"days": 7}},
+                {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "result"},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600}])),
             k("ai.classify", "Sort text by meaning", "AI", "Reads each item's text and puts it in one of your categories (for example: complaint, question, order). Follow with a Switch on the category.", M, M, json!([
                 {"name": "text", "label": "Text to read", "kind": "long", "default": "{{ $json.text }}"},
                 {"name": "labels", "label": "Categories (comma separated)", "kind": "text", "default": "question, complaint, order, other"},
@@ -451,6 +477,7 @@ pub fn test(left: &Value, op: &str, right: &Value) -> Result<bool, String> {
         "is less than" => ord(|o| o.is_lt()),
         "is at least" => ord(|o| o.is_ge()),
         "is at most" => ord(|o| o.is_le()),
+        "matches" => expr::pattern(&text(right))?.is_match(&text(left)),
         "is empty" => empty(left),
         "is not empty" => !empty(left),
         "is one of" => match right {
@@ -462,18 +489,110 @@ pub fn test(left: &Value, op: &str, right: &Value) -> Result<bool, String> {
 }
 
 /// What an approval step gives once it is answered (or its time ran out); None while it waits.
+/// The output name a set-aside step uses to say it gave up; the run then ends as failed.
+pub const FAILED: &str = "__failed__";
+
+/// JoyCreate's names for the tests (its own flows used them), and ours.
+pub fn op_name(op: &str) -> &str {
+    match op {
+        "eq" | "==" => "equals",
+        "not_equals" | "ne" | "!=" => "does not equal",
+        "gt" | ">" => "is greater than",
+        "gte" | ">=" => "is at least",
+        "lt" | "<" => "is less than",
+        "lte" | "<=" => "is at most",
+        "not_contains" => "does not contain",
+        "starts_with" => "starts with",
+        "ends_with" => "ends with",
+        "is_empty" => "is empty",
+        "not_empty" | "exists" => "is not empty",
+        "is_true" => "is true",
+        "is_false" => "is false",
+        o => o,
+    }
+}
+
+/// Picks parts out of HTML: `{"title": "h1", "links": {"css": "a.story", "attr": "href", "all": true}}`.
+pub fn pick_html(html: &str, selectors: &Value) -> Result<Vec<(String, Value)>, String> {
+    let doc = scraper::Html::parse_document(html);
+    let mut out = Vec::new();
+    for (key, spec) in selectors.as_object().ok_or("the selectors must be an object of name: \"css\"")? {
+        let css = spec.as_str().or_else(|| spec["css"].as_str()).unwrap_or("").to_string();
+        let selector = scraper::Selector::parse(&css).map_err(|_| format!("\"{css}\" isn't a valid CSS selector"))?;
+        let attr = spec["attr"].as_str().map(String::from);
+        let value_of = |el: scraper::ElementRef| -> Value {
+            match &attr {
+                Some(a) => json!(el.value().attr(a).unwrap_or("")),
+                None => json!(el.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")),
+            }
+        };
+        let value = if spec["all"] == true { Value::Array(doc.select(&selector).map(value_of).collect()) } else { doc.select(&selector).next().map(value_of).unwrap_or(Value::Null) };
+        out.push((key.clone(), value));
+    }
+    Ok(out)
+}
+
+/// JoyCreate's tool door (`os-tools/endpoint.json` in its data folder): one line in, one
+/// line back. The same door its own agents use, so every call is in JoyCreate's activity log.
+pub fn joycreate_tool(tool: &str, args: &Value, client: &str, limit: Duration) -> Result<Value, String> {
+    let closed = "JoyCreate isn't running. Open it, then run this again.";
+    if tool.is_empty() {
+        return Err("name the tool".into());
+    }
+    let ep: Value = std::fs::read_to_string(crate::store::joycreate_data().join("os-tools").join("endpoint.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or(closed)?;
+    let port = ep["port"].as_u64().ok_or(closed)? as u16;
+    let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|_| closed)?;
+    tcp.set_read_timeout(Some(limit)).ok();
+    let line = json!({"token": ep["token"], "tool": tool, "args": args, "client": client}).to_string() + "\n";
+    tcp.write_all(line.as_bytes()).map_err(|e| format!("can't reach JoyCreate: {e}"))?;
+    let mut reply = String::new();
+    BufReader::new(tcp).read_line(&mut reply).map_err(|_| "JoyCreate took too long to answer.")?;
+    let v: Value = serde_json::from_str(reply.trim()).map_err(|_| "JoyCreate sent something Joy Flow can't read.")?;
+    match v["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(v["ok"].clone()),
+    }
+}
+
+/// `$secret.NAME`: Joy Flow's own saved secret of that name (Connections, kind "secret"),
+/// else the secret of that name in JoyCreate's Vault, asked for through JoyCreate so its
+/// rules hold (agent-usable items only, each read written down there).
+pub fn secret(name: &str, workflow: &str) -> Result<String, String> {
+    if let Ok((kind, data)) = crate::creds::get(name) {
+        if kind == "secret" {
+            return Ok(text(&data["value"]));
+        }
+    }
+    match joycreate_tool("vault_secret", &json!({"name": name, "via": workflow}), &format!("Joy Flow: {workflow}"), Duration::from_secs(20)) {
+        Ok(Value::String(s)) => Ok(s),
+        Ok(v) if v["value"].is_string() => Ok(text(&v["value"])),
+        Ok(_) => Err(format!("there is no secret called \"{name}\" that workflows may use")),
+        Err(e) if e.contains("isn't running") => Err(format!("the secret \"{name}\" isn't saved in Joy Flow (Connections, kind Secret), and JoyCreate isn't open to ask its Vault")),
+        Err(e) => Err(format!("the secret \"{name}\": {e}")),
+    }
+}
+
 pub fn approval_answer(id: &str, items: &[Value]) -> Option<Ports> {
     let file = store::home().join("approvals").join(format!("{id}.json"));
     let mut a = store::read_json(&file).unwrap_or_else(|| json!({"status": "declined", "note": "The question was removed."}));
     if a["status"] == "waiting" {
         if a["expires"].as_i64().map(|e| crate::clock::now_ms() >= e).unwrap_or(false) {
-            a["status"] = json!("declined");
+            // What the step says to do when nobody answers: decline (as before), approve, or fail the run.
+            let then = a["on_timeout"].as_str().unwrap_or("decline").to_string();
+            a["status"] = json!(match then.as_str() {
+                "approve" => "approved",
+                "fail" => "timed out",
+                _ => "declined",
+            });
             a["note"] = json!("Nobody answered in time.");
             a["decided"] = json!(crate::clock::iso(crate::clock::now_ms()));
             store::write_json(&file, &a).ok();
         } else {
             return None;
         }
+    }
+    if a["status"] == "timed out" {
+        return Some(vec![(FAILED.to_string(), vec![json!({"error": "Nobody answered the question in time."})])]);
     }
     let port = if a["status"] == "approved" { "approved" } else { "declined" };
     let out = items.iter().map(|i| {
@@ -538,9 +657,28 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         "data.items" => Ok(main(to_items(c.data("items", 0)?))),
         "data.filter" | "logic.if" => {
             let (mut yes, mut no) = (Vec::new(), Vec::new());
+            let many = c.raw("conditions").as_array().map(|a| !a.is_empty()).unwrap_or(false);
             for i in 0..n {
-                let op = c.text("op", i)?;
-                if test(&c.param("left", i)?, &op, &c.param("right", i)?)? {
+                let pass = if many {
+                    let any = c.text("combine", i)?.starts_with("any");
+                    let list = c.param("conditions", i)?;
+                    let mut pass = !any;
+                    for t in list.as_array().into_iter().flatten() {
+                        let hit = test(&t["left"], op_name(t["op"].as_str().unwrap_or("equals")), &t["right"])?;
+                        if any && hit {
+                            pass = true;
+                            break;
+                        }
+                        if !any && !hit {
+                            pass = false;
+                            break;
+                        }
+                    }
+                    pass
+                } else {
+                    test(&c.param("left", i)?, &c.text("op", i)?, &c.param("right", i)?)?
+                };
+                if pass {
                     yes.push(c.items()[i].clone());
                 } else {
                     no.push(c.items()[i].clone());
@@ -549,12 +687,18 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             Ok(if ty == "logic.if" { vec![("true".into(), yes), ("false".into(), no)] } else { vec![("main".into(), yes), ("rejected".into(), no)] })
         }
         "logic.switch" => {
-            let mut ports: Vec<(String, Items)> = ["case1", "case2", "case3", "case4", "else"].iter().map(|p| (p.to_string(), Vec::new())).collect();
+            // Four paths have their own setting; "More paths" adds one per line (case5, case6...).
+            let more: Vec<Value> = match c.raw("more") {
+                Value::Array(a) => a,
+                v => text(&v).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).map(Value::String).collect(),
+            };
+            let cases = 4 + more.len();
+            let mut ports: Vec<(String, Items)> = (1..=cases).map(|j| (format!("case{j}"), Vec::new())).chain([("else".to_string(), Vec::new())]).collect();
             for i in 0..n {
                 let v = c.param("value", i)?;
-                let mut at = 4;
-                for (j, case) in ["case1", "case2", "case3", "case4"].iter().enumerate() {
-                    let want = c.param(case, i)?;
+                let mut at = cases;
+                for j in 0..cases {
+                    let want = if j < 4 { c.param(&format!("case{}", j + 1), i)? } else { engine::fill(c.exec, c.items(), i, &more[j - 4])? };
                     if !matches!(&want, Value::String(s) if s.is_empty()) && !want.is_null() && expr::loose_eq(&v, &want) {
                         at = j;
                         break;
@@ -590,8 +734,91 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         }
         "data.dedupe" => {
             let field = c.text("field", 0)?;
-            let mut seen = std::collections::HashSet::new();
-            Ok(main(c.items().iter().filter(|it| seen.insert(if field.is_empty() { it.to_string() } else { expr::get_path(it, &field).to_string() })).cloned().collect()))
+            let key = |it: &Value| if field.is_empty() { it.to_string() } else { text(&expr::get_path(it, &field)) };
+            if !c.flag("remember", 0)? {
+                let mut seen = std::collections::HashSet::new();
+                return Ok(main(c.items().iter().filter(|it| seen.insert(key(it))).cloned().collect()));
+            }
+            // What earlier runs saw is kept per workflow and step (seen/WORKFLOW.json).
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let wid = c.exec.wf["id"].as_str().filter(|i| store::safe_id(i)).unwrap_or("unsaved").to_string();
+            let file = store::home().join("seen").join(format!("{wid}.json"));
+            let mut all = store::read_json(&file).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+            let step = text(&c.node["id"]);
+            let mut seen: Vec<String> = all[&step].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
+            let mut known: std::collections::HashSet<String> = seen.iter().cloned().collect();
+            let mut out = Vec::new();
+            for it in c.items() {
+                let k = key(it);
+                if known.insert(k.clone()) {
+                    seen.push(k);
+                    out.push(it.clone());
+                }
+            }
+            // A step tried alone (the editor's "Run this step") must not use up the real thing.
+            if !c.exec.only {
+                let skip = seen.len().saturating_sub(5_000);
+                all[&step] = json!(seen[skip..]);
+                store::write_json(&file, &all)?;
+            }
+            Ok(main(out))
+        }
+        "html.extract" => {
+            let field = c.text("field", 0)?;
+            let field = if field.trim().is_empty() { "body".to_string() } else { field };
+            let words = c.flag("text_only", 0)?;
+            let mut out = Vec::new();
+            for i in 0..n {
+                let mut it = as_object(&c.items()[i]);
+                let html = text(&expr::get_path(&it, &field));
+                if words {
+                    expr::set_path(&mut it, "text", json!(expr::strip_html(&html)));
+                } else {
+                    for (k, v) in pick_html(&html, &c.data("selectors", i)?)? {
+                        expr::set_path(&mut it, &k, v);
+                    }
+                }
+                out.push(it);
+            }
+            Ok(main(out))
+        }
+        "data.date" => {
+            let mut out = Vec::new();
+            for i in 0..n {
+                let raw = c.param("value", i)?;
+                let ms = if raw.is_null() || matches!(&raw, Value::String(s) if s.trim().is_empty()) { crate::clock::now_ms() } else { crate::clock::parse_any(&raw).ok_or_else(|| format!("\"{}\" isn't a date Joy Flow can read", text(&raw)))? };
+                let ms = ms + (c.num("add_minutes", i)? * 60_000.0) as i64;
+                let into = c.text("into", i)?;
+                let mut it = as_object(&c.items()[i]);
+                expr::set_path(&mut it, if into.trim().is_empty() { "date" } else { into.trim() }, json!(crate::clock::format(ms, &c.text("format", i)?)));
+                out.push(it);
+            }
+            Ok(main(out))
+        }
+        "joy.tool" => {
+            crate::perms::joycreate(&c.exec.wf)?;
+            let limit = Duration::from_secs_f64(c.num("timeout", 0)?.clamp(1.0, 3600.0));
+            let who = format!("Joy Flow: {}", text(&c.exec.wf["name"]));
+            let mut out = Vec::new();
+            for i in 0..n {
+                if c.exec.stopped() {
+                    return Err("Stopped.".into());
+                }
+                let tool = c.text("tool", i)?;
+                let args = match c.data("args", i)? {
+                    Value::Null => json!({}),
+                    Value::String(t) if t.trim().is_empty() => json!({}),
+                    Value::String(t) => json!({ "input": t }),
+                    v => v,
+                };
+                                let answer = joycreate_tool(tool.trim(), &args, &who, limit).map_err(|e| format!("the tool {} failed: {e}", tool.trim()))?;
+                let into = c.text("into", i)?;
+                let mut it = as_object(&c.items()[i]);
+                expr::set_path(&mut it, if into.trim().is_empty() { "result" } else { into.trim() }, answer);
+                out.push(it);
+            }
+            Ok(main(out))
         }
         "data.split" => {
             let field = c.text("field", 0)?;
@@ -806,11 +1033,12 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         }
         "logic.approve" => {
             let id = store::new_id("a");
-            let hours = c.num("timeout_hours", 0)?;
+            let hours = c.num("timeout_hours", 0)? + c.num("timeout_minutes", 0)? / 60.0;
+            let on_timeout = text(&c.raw("on_timeout"));
             let now = crate::clock::now_ms();
             let (title, message) = (c.text("title", 0)?, c.text("message", 0)?);
             let ask = json!({"id": id, "run": c.exec.run_id, "workflow_id": c.exec.wf["id"], "workflow_name": c.exec.wf["name"], "step": c.node["name"], "title": title, "message": message,
-                "items": c.items().iter().take(5).collect::<Vec<_>>(), "count": n, "asked": crate::clock::iso(now), "status": "waiting", "expires": if hours > 0.0 { json!(now + (hours * 3_600_000.0) as i64) } else { Value::Null }});
+                "items": c.items().iter().take(5).collect::<Vec<_>>(), "count": n, "asked": crate::clock::iso(now), "status": "waiting", "on_timeout": on_timeout, "expires": if hours > 0.0 { json!(now + (hours * 3_600_000.0) as i64) } else { Value::Null }});
             let guard = ["/bin/joy-guard", "/usr/bin/joy-guard"].into_iter().find(|p| Path::new(p).exists());
             if let (true, Some(guard)) = (text(&c.raw("ask")).starts_with("Joy Guard"), guard) {
                 // The desktop's own approvals queue asks, and keeps a signed receipt.
@@ -838,6 +1066,9 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
                     return Err("Stopped.".into());
                 }
                 if let Some(p) = approval_answer(&id, c.items()) {
+                    if p.first().map(|(port, _)| port == FAILED).unwrap_or(false) {
+                        return Err(p[0].1.first().map(|v| text(&v["error"])).unwrap_or_default());
+                    }
                     return Ok(p);
                 }
                 std::thread::sleep(Duration::from_millis(300));
@@ -990,7 +1221,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             Ok(main(done))
         }
         "sys.notify" => {
-            for i in 0..n {
+            for i in 0..if truthy(&c.raw("once")) { n.min(1) } else { n } {
                 notify(&c.text("title", i)?, &c.text("body", i)?);
             }
             Ok(main(c.items().to_vec()))
@@ -1287,6 +1518,17 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         }
         Ok(item)
     })?;
+    if text(&c.raw("give")) == "just the body" {
+        let mut out = Vec::new();
+        for item in done {
+            match item["body"].clone() {
+                Value::Array(list) => out.extend(list.iter().map(as_object)),
+                Value::Object(o) => out.push(Value::Object(o)),
+                other => out.push(json!({ "data": other })),
+            }
+        }
+        return Ok(main(out));
+    }
     Ok(main(done))
 }
 
@@ -1393,7 +1635,8 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
     let ty = c.node["type"].as_str().unwrap_or("").to_string();
     let cred = c.credential("credential")?;
     let mut jobs = Vec::new();
-    for i in 0..c.items().len() {
+    let once = ty == "ai.ask" && truthy(&c.raw("once"));
+    for i in 0..if once { c.items().len().min(1) } else { c.items().len() } {
         let url = chat_url(&c.text("url", i)?, &cred);
         let (system, prompt, as_json) = match ty.as_str() {
             "ai.classify" => {
@@ -1410,7 +1653,7 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
             _ => (c.text("system", i)?, c.text("prompt", i)?, c.flag("json", i)?),
         };
         let q = Chat { history: Vec::new(), url, model: c.text("model", i)?, system, prompt, json: as_json, max_tokens: c.num("max_tokens", i)? as u64, temperature: c.num("temperature", i)?, timeout: c.num("timeout", i)? };
-        jobs.push((q, c.text("into", i)?, c.items()[i].clone()));
+        jobs.push((q, c.text("into", i)?, if once { json!({}) } else { c.items()[i].clone() }));
     }
     let stop = c.exec.stop.clone();
     let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (q, into, item)| {

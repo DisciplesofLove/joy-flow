@@ -127,6 +127,16 @@ fn format_parts(p: Parts, f: &str) -> String {
             Some('S') => out += &format!("{:02}", p.second),
             Some('a') => out += DAYS[p.weekday as usize],
             Some('b') => out += MONTHS[p.month as usize - 1],
+            Some('A') => out += ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][p.weekday as usize],
+            Some('B') => out += ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][p.month as usize - 1],
+            Some('y') => out += &format!("{:02}", p.year.rem_euclid(100)),
+            Some('e') => out += &format!("{:2}", p.day),
+            Some('I') => out += &format!("{:02}", if p.hour % 12 == 0 { 12 } else { p.hour % 12 }),
+            Some('p') => out += if p.hour < 12 { "AM" } else { "PM" },
+            Some('F') => out += &format!("{:04}-{:02}-{:02}", p.year, p.month, p.day),
+            Some('T') => out += &format!("{:02}:{:02}:{:02}", p.hour, p.minute, p.second),
+            Some('R') => out += &format!("{:02}:{:02}", p.hour, p.minute),
+            Some('%') => out.push('%'),
             Some(o) => {
                 out.push('%');
                 out.push(o)
@@ -229,4 +239,54 @@ mod tests {
         assert!(cron_matches("30 9 * * 7", &Parts { weekday: 0, ..p }).unwrap());
         assert!(cron_matches("bad", &p).is_err());
     }
+}
+
+/// A time in milliseconds from what people and services write: milliseconds or seconds as a
+/// number, `2026-01-31T10:00:00+02:00`, `2026-01-31 10:00:00` and `2026-01-31` (local
+/// time when no zone is given), or a mail-style `Tue, 01 Dec 2026 10:00:00 +0000`.
+pub fn parse_any(v: &serde_json::Value) -> Option<i64> {
+    if let Some(n) = v.as_f64() {
+        return Some(if n > 1e11 { n as i64 } else { (n * 1000.0) as i64 });
+    }
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<f64>() {
+        return Some(if n > 1e11 { n as i64 } else { (n * 1000.0) as i64 });
+    }
+    let b = s.as_bytes();
+    if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && b[..4].iter().all(u8::is_ascii_digit) {
+        let ms = parse_iso(s)?;
+        let zoned = s.len() > 10 && (s.ends_with('Z') || s.ends_with('z') || s[10..].contains('+') || s[11..].contains('-'));
+        return Some(if zoned { ms } else { ms - local_offset(ms / 1000) * 1000 });
+    }
+    // Tue, 01 Dec 2026 10:00:00 +0000 (the day name is optional)
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let rest = s.split_once(',').map(|(_, r)| r).unwrap_or(s);
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    if w.len() >= 4 {
+        let d = w[0].parse::<u32>().ok()?;
+        let m = MONTHS.iter().position(|x| w[1].to_lowercase().starts_with(x))? as u32 + 1;
+        let y = w[2].parse::<i64>().ok()?;
+        let mut t = w[3].split(':').map(|x| x.parse::<i64>().ok());
+        let mut secs = days_from_civil(y, m, d) * 86_400 + t.next()?? * 3600 + t.next()?? * 60 + t.next().flatten().unwrap_or(0);
+        match w.get(4) {
+            Some(z) if z.len() == 5 && (z.starts_with('+') || z.starts_with('-')) => {
+                let off = z[1..3].parse::<i64>().ok()? * 3600 + z[3..5].parse::<i64>().ok()? * 60;
+                secs -= if z.starts_with('-') { -off } else { off };
+            }
+            Some(z) if z.eq_ignore_ascii_case("gmt") || z.eq_ignore_ascii_case("utc") || z.eq_ignore_ascii_case("z") => {}
+            _ => secs -= local_offset(secs),
+        }
+        return Some(secs * 1000);
+    }
+    None
+}
+
+/// A time with its zone, like `2026-01-31T12:00:00+02:00` (local time).
+pub fn iso_local(ms: i64) -> String {
+    let off = local_offset(ms.div_euclid(1000));
+    let p = parts(ms.div_euclid(1000) + off);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}", p.year, p.month, p.day, p.hour, p.minute, p.second, if off < 0 { '-' } else { '+' }, off.abs() / 3600, off.abs() % 3600 / 60)
 }

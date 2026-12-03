@@ -12,6 +12,10 @@ pub trait Scope {
     fn var(&self, name: &str) -> Value;
     /// `$("Node name")`.
     fn node(&self, name: &str) -> Value;
+    /// `$secret.NAME`: a secret from JoyCreate's Vault or Joy Flow's own saved secrets.
+    fn secret(&self, _name: &str) -> Result<String, String> {
+        Err("secrets can't be read here".into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,6 +326,26 @@ impl<'a> P<'a> {
                 let a = self.args()?;
                 Ok(if self.live { self.scope.node(&a.first().map(text).unwrap_or_default()) } else { Value::Null })
             }
+            Tok::Var(v) if v == "secret" || v == "secrets" => {
+                // $secret.NAME or $secret["NAME"]: read by name, one at a time.
+                let name = if self.eat(".") {
+                    match self.next() {
+                        Tok::Ident(n) => n,
+                        t => return Err(format!("name the secret: $secret.NAME (found {})", show(&t))),
+                    }
+                } else if self.eat("[") {
+                    let k = text(&self.ternary()?);
+                    self.want("]")?;
+                    k
+                } else {
+                    return Err("name the secret: $secret.NAME".into());
+                };
+                if self.live {
+                    self.scope.secret(&name).map(Value::String)
+                } else {
+                    Ok(Value::Null)
+                }
+            }
             Tok::Var(v) => Ok(if self.live { self.scope.var(&v) } else { Value::Null }),
             Tok::Ident(n) => match n.as_str() {
                 "true" => Ok(Value::Bool(true)),
@@ -471,7 +495,10 @@ fn index(v: &Value, k: &Value) -> Value {
             a.get(i as usize).cloned().unwrap_or(Value::Null)
         }
         (Value::Object(o), k) => o.get(&text(k)).cloned().unwrap_or(Value::Null),
-        (Value::String(s), Value::Number(n)) => s.chars().nth(n.as_f64().unwrap_or(0.0) as usize).map(|c| json!(c.to_string())).unwrap_or(Value::Null),
+        (Value::String(s), Value::Number(n)) => s.chars().nth({
+            let i = n.as_f64().unwrap_or(0.0) as i64;
+            (if i < 0 { s.chars().count() as i64 + i } else { i }).max(0) as usize
+        }).map(|c| json!(c.to_string())).unwrap_or(Value::Null),
         _ => Value::Null,
     }
 }
@@ -590,9 +617,91 @@ fn method(v: &Value, name: &str, a: &[Value]) -> Result<Value, String> {
         }
         "type" => json!(type_name(v)),
         "get" => get_path(v, &text(&arg(a, 0))),
-        "format" => json!(crate::clock::format(as_f64(v) as i64, &a.first().map(text).unwrap_or_else(|| "%Y-%m-%d %H:%M:%S".into()))),
+        // ---- text helpers (the same ones JoyCreate's flows have) ----
+        "strip_html" | "stripHtml" => json!(strip_html(&s())),
+        "truncate" => {
+            let n = a.first().and_then(to_number).unwrap_or(100.0).max(0.0) as usize;
+            let t = s();
+            json!(if t.chars().count() > n { format!("{}\u{2026}", t.chars().take(n).collect::<String>()) } else { t })
+        }
+        "slug" => {
+            let t: String = s().to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+            json!(t.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-"))
+        }
+        "urlencode" | "urlEncode" => json!(url_encode(&s())),
+        "matches" => json!(pattern(&text(&arg(a, 0)))?.is_match(&s())),
+        "match" => match pattern(&text(&arg(a, 0)))?.captures(&s()) {
+            // The first bracketed part when the pattern has one, else the whole match.
+            Some(c) => json!(c.get(1).or_else(|| c.get(0)).map(|m| m.as_str()).unwrap_or("")),
+            None => Value::Null,
+        },
+        "matchAll" | "match_all" => {
+            let re = pattern(&text(&arg(a, 0)))?;
+            let t = s();
+            json!(re.captures_iter(&t).map(|c| c.get(1).or_else(|| c.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default()).collect::<Vec<_>>())
+        }
+        "replacePattern" | "replace_pattern" => json!(pattern(&text(&arg(a, 0)))?.replace_all(&s(), text(&arg(a, 1)).as_str()).to_string()),
+        "parse_json" => serde_json::from_str(&s()).unwrap_or(Value::Null),
+        "asNumber" | "as_number" => to_number(v).map(num).unwrap_or(Value::Null),
+        "ifEmpty" | "if_empty" => {
+            if is_empty(v) {
+                arg(a, 0)
+            } else {
+                v.clone()
+            }
+        }
+        "compact" => match v {
+            Value::Array(x) => Value::Array(x.iter().filter(|e| !is_empty(e)).map(|e| if let Value::String(t) = e { json!(t.trim()) } else { e.clone() }).collect()),
+            _ => v.clone(),
+        },
+        // ---- dates: any date in, a date out ----
+        "date" => {
+            let f = a.first().map(text).unwrap_or_else(|| "%Y-%m-%d".into());
+            match crate::clock::parse_any(v) {
+                Some(ms) => json!(crate::clock::format(ms, &f)),
+                None => json!(s()),
+            }
+        }
+        "addSeconds" | "addMinutes" | "addHours" | "addDays" | "addWeeks" | "add_minutes" => {
+            let unit = match name {
+                "addSeconds" => 1_000.0,
+                "addHours" => 3_600_000.0,
+                "addDays" => 86_400_000.0,
+                "addWeeks" => 604_800_000.0,
+                _ => 60_000.0,
+            };
+            let ms = crate::clock::parse_any(v).ok_or_else(|| format!("{} is not a date", short(v)))?;
+            json!(crate::clock::iso_local(ms + (as_f64(&arg(a, 0)) * unit) as i64))
+        }
+        "toMs" | "timestamp" => crate::clock::parse_any(v).map(|m| json!(m)).ok_or_else(|| format!("{} is not a date", short(v)))?,
+        "format" => json!(crate::clock::format(crate::clock::parse_any(v).filter(|_| v.is_string()).unwrap_or(as_f64(v) as i64), &a.first().map(text).unwrap_or_else(|| "%Y-%m-%d %H:%M:%S".into()))),
         _ => return Err(format!("there is no .{name}()")),
     })
+}
+
+pub fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    }
+}
+
+/// A pattern (regular expression) as typed in a setting.
+pub fn pattern(p: &str) -> Result<regex_lite::Regex, String> {
+    regex_lite::Regex::new(p).map_err(|e| format!("the pattern {p} isn't valid: {e}"))
+}
+
+/// The words of a web page without its tags, scripts and styles.
+pub fn strip_html(html: &str) -> String {
+    static RE: std::sync::OnceLock<(regex_lite::Regex, regex_lite::Regex)> = std::sync::OnceLock::new();
+    let (scripts, tags) = RE.get_or_init(|| (regex_lite::Regex::new(r"(?is)<(script|style)[^>]*>.*?</(script|style)>").unwrap(), regex_lite::Regex::new(r"(?s)<[^>]*>").unwrap()));
+    let t = scripts.replace_all(html, " ");
+    let t = tags.replace_all(&t, " ");
+    let t = t.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn type_name(v: &Value) -> &'static str {
@@ -641,6 +750,7 @@ fn function(name: &str, a: &[Value]) -> Result<Value, String> {
                 arg(a, 2)
             }
         }
+        "addMinutes" | "addHours" | "addDays" => method(&arg(a, 0), name, &a[1.min(a.len())..])?,
         "sha256" => json!(hex(ring::digest::digest(&ring::digest::SHA256, text(&arg(a, 0)).as_bytes()).as_ref())),
         "base64" => json!(b64(text(&arg(a, 0)).as_bytes())),
         "base64Decode" => json!(String::from_utf8_lossy(&unb64(&text(&arg(a, 0))).ok_or("not base64")?).to_string()),

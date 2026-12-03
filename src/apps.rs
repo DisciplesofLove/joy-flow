@@ -218,7 +218,8 @@ pub fn feed(xml: &str) -> Vec<Value> {
         }
         let summary = field(&["description", "summary", "content:encoded", "content"]);
         let id = field(&["guid", "id"]);
-        out.push(json!({"title": html_text(&field(&["title"])), "link": link, "id": if id.is_empty() { link.clone() } else { id }, "date": field(&["pubdate", "published", "updated", "dc:date"]), "summary": html_text(&summary).chars().take(2000).collect::<String>(), "author": html_text(&field(&["dc:creator", "author"]))}));
+        let date = field(&["pubdate", "published", "updated", "dc:date"]);
+        out.push(json!({"title": html_text(&field(&["title"])), "link": link, "id": if id.is_empty() { link.clone() } else { id }, "date": date, "published": date, "summary": html_text(&summary).chars().take(2000).collect::<String>(), "author": html_text(&field(&["dc:creator", "author"]))}));
         at = start + e;
     }
     out
