@@ -11,7 +11,26 @@ pub fn home() -> PathBuf {
     if let Ok(h) = std::env::var("JOYFLOW_HOME") {
         return PathBuf::from(h);
     }
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/home/terry".into())).join(".joy/flows")
+    PathBuf::from(user_home()).join(".joy").join("flows")
+}
+
+/// The person's own folder: $HOME, or on Windows %USERPROFILE%.
+pub fn user_home() -> String {
+    std::env::var("HOME").ok().filter(|h| !h.is_empty()).or_else(|| std::env::var("USERPROFILE").ok().filter(|h| !h.is_empty())).unwrap_or_else(|| "/home/terry".into())
+}
+
+/// Where JoyCreate keeps its data: ~/.local/share/joycreate-rust, or on Windows
+/// %APPDATA%\joycreate-rust ($JOY_RUST_DATA_DIR says otherwise on both).
+pub fn joycreate_data() -> PathBuf {
+    if let Some(d) = std::env::var_os("JOY_RUST_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    if cfg!(windows) {
+        if let Some(d) = std::env::var_os("APPDATA").filter(|d| !d.is_empty()) {
+            return PathBuf::from(d).join("joycreate-rust");
+        }
+    }
+    PathBuf::from(user_home()).join(".local").join("share").join("joycreate-rust")
 }
 
 pub fn random_u64() -> u64 {
