@@ -417,7 +417,7 @@ fn main(items: Items) -> Ports {
 pub fn path(p: &str) -> PathBuf {
     let p = p.trim();
     if let Some(rest) = p.strip_prefix("~") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/terry".into());
+        let home = crate::store::user_home();
         return PathBuf::from(format!("{home}{rest}"));
     }
     PathBuf::from(p)
@@ -998,8 +998,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         "sys.open" => {
             for i in 0..n {
                 let url = c.text("url", i)?;
-                let opener = ["/bin/web", "/usr/bin/xdg-open", "/usr/bin/open"].into_iter().find(|p| Path::new(p).exists()).ok_or("there is no Browser on this computer")?;
-                Command::new(opener).arg(&url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("can't open the Browser: {e}"))?;
+                open_in_browser(&url)?;
             }
             Ok(main(c.items().to_vec()))
         }
@@ -1091,6 +1090,24 @@ pub fn csv_rows(text: &str, sep: char) -> Vec<Vec<String>> {
         rows.push(row);
     }
     rows
+}
+
+/// Opens an address in the person's browser.
+#[cfg(not(windows))]
+fn open_in_browser(url: &str) -> Result<(), String> {
+    let opener = ["/bin/web", "/usr/bin/xdg-open", "/usr/bin/open"].into_iter().find(|p| Path::new(p).exists()).ok_or("there is no Browser on this computer")?;
+    Command::new(opener).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("can't open the Browser: {e}"))
+}
+
+/// On Windows the shell opens web addresses; anything else is refused, because the shell
+/// would run it as a program.
+#[cfg(windows)]
+fn open_in_browser(url: &str) -> Result<(), String> {
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("only http and https addresses can be opened on Windows".into());
+    }
+    Command::new("rundll32").args(["url.dll,FileProtocolHandler", url.trim()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("can't open the Browser: {e}"))
 }
 
 /// Runs a program to its end (or the time limit, or Stop) and collects what it printed.
@@ -1420,8 +1437,7 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
 /// A.T.O.M's door in JoyCreate: one line in, one line back (as Joy Chat's @atom does).
 fn atom(request: &str, limit: Duration) -> Result<String, String> {
     let closed = "A.T.O.M isn't running. Open JoyCreate, then run this again.";
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/terry".into());
-    let ep: Value = std::fs::read_to_string(format!("{home}/.local/share/joycreate-rust/cns/endpoint.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or(closed)?;
+    let ep: Value = std::fs::read_to_string(crate::store::joycreate_data().join("cns").join("endpoint.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or(closed)?;
     let port = ep["port"].as_u64().ok_or(closed)? as u16;
     let mut tcp = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|_| closed)?;
     tcp.set_read_timeout(Some(limit)).ok();

@@ -53,6 +53,11 @@ pub fn local_offset(secs: i64) -> i64 {
     if let Some(m) = std::env::var("JOYFLOW_UTC_OFFSET").ok().and_then(|v| v.parse::<i64>().ok()) {
         return m * 60;
     }
+    system_offset(secs)
+}
+
+#[cfg(unix)]
+fn system_offset(secs: i64) -> i64 {
     unsafe {
         let t = secs as libc::time_t;
         let mut tm: libc::tm = std::mem::zeroed();
@@ -62,6 +67,26 @@ pub fn local_offset(secs: i64) -> i64 {
             tm.tm_gmtoff as i64
         }
     }
+}
+
+/// Windows has no `tm_gmtoff`: the offset is the local wall clock read as if it were UTC,
+/// less the real time.
+#[cfg(windows)]
+fn system_offset(secs: i64) -> i64 {
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_s(&mut tm, &t) != 0 {
+            return 0;
+        }
+        let days = days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32);
+        days * 86_400 + tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64 - secs
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn system_offset(_secs: i64) -> i64 {
+    0
 }
 
 pub fn local_parts(secs: i64) -> Parts {
