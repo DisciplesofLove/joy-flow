@@ -351,6 +351,28 @@ impl<'a> P<'a> {
                 "true" => Ok(Value::Bool(true)),
                 "false" => Ok(Value::Bool(false)),
                 "null" | "undefined" => Ok(Value::Null),
+                // JavaScript's everyday helpers, as n8n workflows use them:
+                // JSON.stringify(x), Math.round(x), Object.keys(x), Date.now() ...
+                "JSON" | "Math" | "Object" | "Date" | "Number" | "Array" if matches!(self.peek(), Tok::Op(".")) => {
+                    self.want(".")?;
+                    let name = match self.next() {
+                        Tok::Ident(m) => m,
+                        t => return Err(format!("expected a name after '{n}.', found {}", show(&t))),
+                    };
+                    if !self.eat("(") {
+                        return match (n.as_str(), name.as_str()) {
+                            ("Math", "PI") => Ok(num(std::f64::consts::PI)),
+                            ("Math", "E") => Ok(num(std::f64::consts::E)),
+                            _ => Err(format!("{n}.{name} needs ( ) after it")),
+                        };
+                    }
+                    let a = self.args()?;
+                    if self.live {
+                        js_global(&n, &name, &a)
+                    } else {
+                        Ok(Value::Null)
+                    }
+                }
                 _ => {
                     if self.eat("(") {
                         let a = self.args()?;
@@ -762,7 +784,57 @@ fn function(name: &str, a: &[Value]) -> Result<Value, String> {
             }
             json!((lo..hi).collect::<Vec<_>>())
         }
+        // JavaScript names for the same things.
+        "String" => json!(text(&arg(a, 0))),
+        "Number" | "parseFloat" => to_number(&arg(a, 0)).map(num).unwrap_or(Value::Null),
+        "parseInt" => to_number(&arg(a, 0)).map(|f| num(f.trunc())).unwrap_or(Value::Null),
+        "Boolean" => json!(truthy(&arg(a, 0))),
+        "encodeURIComponent" => json!(url_encode(&text(&arg(a, 0)))),
+        "decodeURIComponent" => json!(url_decode(&text(&arg(a, 0)))),
         _ => return Err(format!("there is no {name}()")),
+    })
+}
+
+/// `JSON.x(...)`, `Math.x(...)`, `Object.x(...)`, `Date.x(...)`, `Number.x(...)`, `Array.x(...)`.
+fn js_global(ns: &str, name: &str, a: &[Value]) -> Result<Value, String> {
+    let n = |i: usize| as_f64(&arg(a, i));
+    let nums = || a.iter().filter_map(to_number).collect::<Vec<f64>>();
+    Ok(match (ns, name) {
+        ("JSON", "stringify") => {
+            let v = arg(a, 0);
+            let pretty = a.len() > 2 && !arg(a, 2).is_null();
+            json!(if pretty { serde_json::to_string_pretty(&v) } else { serde_json::to_string(&v) }.map_err(|e| e.to_string())?)
+        }
+        ("JSON", "parse") => serde_json::from_str(&text(&arg(a, 0))).map_err(|e| format!("JSON.parse: {e}"))?,
+        ("Math", "round") => num(n(0).round()),
+        ("Math", "floor") => num(n(0).floor()),
+        ("Math", "ceil") => num(n(0).ceil()),
+        ("Math", "trunc") => num(n(0).trunc()),
+        ("Math", "abs") => num(n(0).abs()),
+        ("Math", "sqrt") => num(n(0).sqrt()),
+        ("Math", "pow") => num(n(0).powf(n(1))),
+        ("Math", "sign") => num(if n(0) > 0.0 { 1.0 } else if n(0) < 0.0 { -1.0 } else { 0.0 }),
+        ("Math", "min") => nums().into_iter().reduce(f64::min).map(num).unwrap_or(Value::Null),
+        ("Math", "max") => nums().into_iter().reduce(f64::max).map(num).unwrap_or(Value::Null),
+        ("Math", "random") => json!(crate::store::random_u64() as f64 / u64::MAX as f64),
+        ("Object", "keys") => json!(arg(a, 0).as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()),
+        ("Object", "values") => json!(arg(a, 0).as_object().map(|o| o.values().cloned().collect::<Vec<_>>()).unwrap_or_default()),
+        ("Object", "entries") => json!(arg(a, 0).as_object().map(|o| o.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()).unwrap_or_default()),
+        ("Object", "assign") => {
+            let mut m = Map::new();
+            for v in a {
+                if let Some(o) = v.as_object() {
+                    m.extend(o.clone());
+                }
+            }
+            Value::Object(m)
+        }
+        ("Date", "now") => json!(crate::clock::now_ms()),
+        ("Number", "isInteger") => json!(to_number(&arg(a, 0)).map(|f| f.fract() == 0.0).unwrap_or(false)),
+        ("Number", "parseFloat") => to_number(&arg(a, 0)).map(num).unwrap_or(Value::Null),
+        ("Number", "parseInt") => to_number(&arg(a, 0)).map(|f| num(f.trunc())).unwrap_or(Value::Null),
+        ("Array", "isArray") => json!(arg(a, 0).is_array()),
+        _ => return Err(format!("there is no {ns}.{name}()")),
     })
 }
 
@@ -801,6 +873,25 @@ pub fn unb64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// `%41` and `+` back to text, as decodeURIComponent does (bad escapes are kept as they are).
+pub fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn url_encode(s: &str) -> String {
@@ -978,5 +1069,23 @@ mod tests {
         remove_path(&mut v, "a.b.c");
         assert_eq!(v, json!({"a": {"b": {}}}));
         assert_eq!(unb64(&b64(b"hello!")).unwrap(), b"hello!");
+    }
+
+    #[test]
+    fn javascript_helpers_n8n_workflows_use() {
+        assert_eq!(e("JSON.stringify($json.tags)"), json!("[\"a\",\"b\"]"));
+        assert_eq!(e("JSON.parse('{\"a\":1}').a"), json!(1));
+        assert_eq!(e("Math.round(2.6) + Math.floor(1.9) + Math.ceil(0.1)"), json!(5));
+        assert_eq!(e("Math.max(1, 7, 3)"), json!(7));
+        assert_eq!(e("Math.abs(-2) * Math.pow(2, 3)"), json!(16));
+        assert_eq!(e("String($json.age) + '!'"), json!("30!"));
+        assert_eq!(e("Number($json.price) * 2"), json!(9));
+        assert_eq!(e("parseInt('42.9')"), json!(42));
+        assert_eq!(e("Object.keys($json.deep)"), json!(["x"]));
+        assert_eq!(e("Array.isArray($json.tags)"), json!(true));
+        assert_eq!(e("encodeURIComponent('a b')"), json!("a%20b"));
+        assert_eq!(e("decodeURIComponent('a%20b%')"), json!("a b%"));
+        assert!(e("Date.now()").as_f64().unwrap() > 1.7e12);
+        assert!(eval("Math.nope(1)", &S).is_err());
     }
 }
