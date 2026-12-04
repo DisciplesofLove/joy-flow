@@ -178,7 +178,10 @@ function uid(){return "n"+Date.now().toString(36)+Math.random().toString(36).sli
 async function boot(){
   kinds=await api("GET","node-types");kinds.forEach(k=>kmap[k.type]=k);
   drawPalette();await loadList();
-  if(wfs.length)await openWf(wfs[0].id);else await newWf();
+  // #w=ID opens that workflow (JoyCreate links straight to one).
+  const want=new URLSearchParams(location.hash.slice(1)).get("w");
+  if(want&&wfs.some(w=>w.id===want))await openWf(want);else if(wfs.length)await openWf(wfs[0].id);else await newWf();
+  addEventListener("hashchange",()=>{const w=new URLSearchParams(location.hash.slice(1)).get("w");if(w&&(!cur||cur.id!==w))openWf(w)});
   setInterval(status,4000);status();
 }
 function drawList(){const q=($("#wfind").value||"").toLowerCase();const box=$("#wfs");box.innerHTML="";$("#wfind").parentNode.style.display=wfs.length>6||q?"block":"none";

@@ -68,6 +68,8 @@ fn step(ty: &str, version: f64, p: &Value) -> (&'static str, Value, String) {
     let none = String::new();
     match ty {
         "manualTrigger" | "start" => ("trigger.manual", json!({}), none),
+        // In Joy Flow every workflow is already an MCP tool (`joyflow mcp`), so n8n's MCP trigger becomes a plain start.
+        "mcpTrigger" => ("trigger.manual", json!({}), "n8n's MCP server trigger: in Joy Flow every workflow is already an MCP tool (joyflow mcp), so this one starts by hand or when an assistant runs it.".into()),
         "scheduleTrigger" => {
             let r = &p["rule"]["interval"][0];
             let at = format!("{:02}:{:02}", r["triggerAtHour"].as_u64().unwrap_or(0), r["triggerAtMinute"].as_u64().unwrap_or(0));
@@ -102,7 +104,9 @@ fn step(ty: &str, version: f64, p: &Value) -> (&'static str, Value, String) {
         "httpRequest" => {
             let body = if p["jsonBody"].is_string() { ex(&p["jsonBody"]) } else if p["bodyParameters"]["parameters"].is_array() { pairs(&p["bodyParameters"]["parameters"]) } else if p["bodyParametersUi"]["parameter"].is_array() { pairs(&p["bodyParametersUi"]["parameter"]) } else { json!("") };
             let remark = if p["authentication"].as_str().map(|a| a != "none").unwrap_or(false) { "This web request signed in with an n8n credential: pick a connection for it.".to_string() } else { none };
-            ("http.request", json!({"method": p["method"].as_str().or(p["requestMethod"].as_str()).unwrap_or("GET"), "url": s("url"), "query": pairs(&p["queryParameters"]["parameters"]), "headers": pairs(&p["headerParameters"]["parameters"]), "body": body}), remark)
+            ("http.request", json!({"method": p["method"].as_str().or(p["requestMethod"].as_str()).unwrap_or("GET"), "url": s("url"), "query": pairs(&p["queryParameters"]["parameters"]), "headers": pairs(&p["headerParameters"]["parameters"]), "body": body,
+                // n8n hands on the answer's body as the item unless "full response" is on.
+                "give": if p["options"]["response"]["response"]["fullResponse"] == true || p["options"]["fullResponse"] == true { "the whole answer" } else { "just the body" }}), remark)
         }
         "if" | "filter" => {
             let (c, n) = condition(p);
@@ -171,17 +175,55 @@ fn step(ty: &str, version: f64, p: &Value) -> (&'static str, Value, String) {
 }
 
 /// Turns an n8n export into a Joy Flow workflow. Returns the workflow and remarks.
+/// n8n's chat model steps (Ollama, OpenAI, Anthropic and the rest) hang under an AI step
+/// through an `ai_languageModel` line. In Joy Flow the AI step names its own model, so the
+/// model step is folded into it. Returns: model step name -> (AI step it serves, model, provider).
+fn language_models(n: &Value) -> std::collections::HashMap<String, (String, String, String)> {
+    let mut out = std::collections::HashMap::new();
+    let types: std::collections::HashMap<String, (String, Value)> = n["nodes"].as_array().into_iter().flatten()
+        .map(|x| (text(&x["name"]), (text(&x["type"]).rsplit('.').next().unwrap_or("").to_string(), x["parameters"].clone())))
+        .collect();
+    for (from, outs) in n["connections"].as_object().into_iter().flatten() {
+        let Some(target) = outs["ai_languageModel"].as_array().and_then(|a| a.first()).and_then(|a| a.as_array()).and_then(|a| a.first()) else { continue };
+        let Some((ty, p)) = types.get(from) else { continue };
+        let model = if p["model"].is_object() { text(&p["model"]["value"]) } else { text(&p["model"]) };
+        let model = if model.is_empty() { text(&p["modelName"]) } else { model };
+        let provider = ty.trim_start_matches("lmChat").trim_start_matches("lm").to_string();
+        out.insert(from.clone(), (text(&target["node"]), model, provider));
+    }
+    out
+}
+
 pub fn convert(n: &Value) -> Result<(Value, Vec<String>), String> {
     let list = n["nodes"].as_array().ok_or("this n8n file has no steps")?;
     let (mut nodes, mut remarks, mut notes) = (Vec::new(), Vec::new(), Vec::new());
     let mut ids = std::collections::HashMap::new();
     let mut loops_new = std::collections::HashSet::new();
+    let models = language_models(n);
+    let mut model_for: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    for (target, model, provider) in models.values() {
+        model_for.insert(target.clone(), (model.clone(), provider.clone()));
+    }
     for (i, x) in list.iter().enumerate() {
         let full = text(&x["type"]);
         let ty = full.rsplit('.').next().unwrap_or(&full).to_string();
         let version = x["typeVersion"].as_f64().unwrap_or(1.0);
         let name = text(&x["name"]);
-        let (kind, params, remark) = step(&ty, version, &x["parameters"]);
+        // A chat model step that only feeds an AI step: folded into that step below.
+        if models.contains_key(&name) {
+            continue;
+        }
+        let (kind, mut params, mut remark) = step(&ty, version, &x["parameters"]);
+        if let Some((model, provider)) = model_for.get(&name) {
+            if kind.starts_with("ai.") && !model.is_empty() {
+                params["model"] = json!(model);
+            }
+            remark = if provider.eq_ignore_ascii_case("ollama") {
+                format!("In n8n this used Ollama's {model}. It now asks the AI on this computer with that model name; to use Ollama itself, pick an AI connection pointed at http://127.0.0.1:11434/v1.")
+            } else {
+                format!("In n8n this used {provider} ({model}). Pick an AI connection for {provider} so it keeps using it; until then it asks the AI on this computer.")
+            };
+        }
         let id = format!("n{}", i + 1);
         if ty == "splitInBatches" && version >= 3.0 {
             loops_new.insert(name.clone());
@@ -255,5 +297,24 @@ mod tests {
         let saved = crate::store::save_workflow(wf).unwrap();
         let (_, r) = crate::engine::run(crate::engine::Start { workflow: saved, trigger: Some("n1".into()), ..Default::default() }, crate::store::new_id("r"), Default::default());
         assert_eq!(r.unwrap(), vec![json!({"total": 20, "who": "Bo"})]);
+    }
+
+    #[test]
+    fn chat_model_steps_fold_into_the_ai_step_and_mcp_trigger_starts() {
+        let n = json!({"name": "News", "nodes": [
+            {"parameters": {"path": "joycreate"}, "name": "MCP", "type": "@n8n/n8n-nodes-langchain.mcpTrigger", "typeVersion": 1, "position": [0, 0]},
+            {"parameters": {"text": "=Summarise {{ $json.title }}"}, "name": "Sum", "type": "@n8n/n8n-nodes-langchain.chainLlm", "typeVersion": 1.4, "position": [200, 0]},
+            {"parameters": {"model": "llama3.2:latest", "options": {}}, "name": "Ollama Chat Model", "type": "@n8n/n8n-nodes-langchain.lmChatOllama", "typeVersion": 1, "position": [200, 200]}
+        ], "connections": {
+            "MCP": {"main": [[{"node": "Sum", "type": "main", "index": 0}]]},
+            "Ollama Chat Model": {"ai_languageModel": [[{"node": "Sum", "type": "ai_languageModel", "index": 0}]]}
+        }});
+        let (wf, remarks) = convert(&n).unwrap();
+        let ty: Vec<&str> = wf["nodes"].as_array().unwrap().iter().map(|x| x["type"].as_str().unwrap()).collect();
+        assert_eq!(ty, ["trigger.manual", "ai.ask"], "the model step is folded in, no pass-through left");
+        assert_eq!(wf["nodes"][1]["params"]["model"], json!("llama3.2:latest"));
+        assert!(remarks.iter().any(|r| r.contains("Ollama") && r.contains("11434")), "{remarks:?}");
+        assert!(remarks.iter().any(|r| r.contains("MCP tool")), "{remarks:?}");
+        assert_eq!(wf["edges"].as_array().unwrap().len(), 1);
     }
 }
