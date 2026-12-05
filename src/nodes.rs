@@ -234,14 +234,16 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "system", "label": "How it should behave", "kind": "long", "default": ""},
                 {"name": "json", "label": "Answer as data (JSON)", "kind": "yes", "default": false},
                 {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
-                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
                 {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": "", "help": "Any OpenAI-style address works. A remote address sends your text off this computer."},
                 {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
                 {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 1024},
                 {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0.2},
                 {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600},
                 {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1},
-                {"name": "once", "label": "Ask once for all items (the prompt can use {{ $items }})", "kind": "yes", "default": false, "help": "Gives one item holding the answer."}])),
+                {"name": "once", "label": "Ask once for all items (the prompt can use {{ $items }})", "kind": "yes", "default": false, "help": "Gives one item holding the answer."},
+                {"name": "memory", "label": "Chat memory: remember the talk under this name (empty = none)", "kind": "text", "default": "", "help": "For a chat bot, use who is talking, e.g. {{ $json.chat_id }}. Each name keeps its own talk, so the AI remembers what was said before."},
+                {"name": "memory_turns", "label": "Turns of the talk to remember", "kind": "number", "default": 10}])),
             k("joy.tool", "Use a JoyCreate tool", "AI", "Calls one of JoyCreate's own tools by name (calendar, email drafts, documents, web scraping, CRM and more) with the settings it takes. JoyCreate must be open.", M, M, json!([
                 {"name": "tool", "label": "Tool", "kind": "text", "default": "calendar_upcoming"},
                 {"name": "args", "label": "What the tool takes", "kind": "json", "default": {"days": 7}},
@@ -252,7 +254,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "labels", "label": "Categories (comma separated)", "kind": "text", "default": "question, complaint, order, other"},
                 {"name": "hint", "label": "Extra guidance (optional)", "kind": "long", "default": ""},
                 {"name": "into", "label": "Field to put the result in (empty = category, confidence, reason on the item)", "kind": "text", "default": ""},
-                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
                 {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
                 {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
                 {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 400},
@@ -264,13 +266,26 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "fields", "label": "Fields to fill (one per line: name: what it is)", "kind": "long", "default": "name: the person's full name\nemail: their email address\namount: the amount of money as a number"},
                 {"name": "hint", "label": "Extra guidance (optional)", "kind": "long", "default": ""},
                 {"name": "into", "label": "Field to put the result in (empty = straight onto the item)", "kind": "text", "default": ""},
-                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
                 {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
                 {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
                 {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 400},
                 {"name": "temperature", "label": "Creativity (0 to 1)", "kind": "number", "default": 0},
                 {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600},
                 {"name": "at_once", "label": "Items at the same time", "kind": "number", "default": 1}])),
+            k("ai.docs", "Search documents", "AI", "Finds the passages of your own files that best answer a question (by words, and by meaning with an embedding model), and can have the AI answer from them. Folders, or @offline-docs for JoyCreate's Offline Docs.", M, M, json!([
+                {"name": "query", "label": "Question", "kind": "long", "default": "{{ $json.question }}"},
+                {"name": "folders", "label": "Folders to search (one per line; @offline-docs = JoyCreate's Offline Docs, @my-docs = JoyCreate Docs)", "kind": "list", "default": ["@offline-docs"]},
+                {"name": "most", "label": "Most passages", "kind": "number", "default": 5},
+                {"name": "by_meaning", "label": "Also search by meaning (needs an embedding model)", "kind": "yes", "default": false, "help": "With Ollama: ollama pull nomic-embed-text. The first search reads every file once; later ones only read files that changed."},
+                {"name": "embed_model", "label": "Embedding model", "kind": "model", "default": "nomic-embed-text", "show": {"by_meaning": true}},
+                {"name": "answer", "label": "Have the AI answer from what it found", "kind": "yes", "default": false},
+                {"name": "into", "label": "Field to put the passages in", "kind": "text", "default": "found"},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
+                {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
+                {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
+                {"name": "max_tokens", "label": "Longest answer (tokens)", "kind": "number", "default": 800},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 600}])),
             k("ai.agent", "AI agent", "AI", "A model that works on a task in rounds and picks tools itself: MCP tool servers, your other workflows, web pages, files in one folder.", M, M, json!([
                 {"name": "task", "label": "Task", "kind": "long", "default": "{{ $json.task }}"},
                 {"name": "system", "label": "How it should behave (optional)", "kind": "long", "default": ""},
@@ -278,11 +293,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "workflows", "label": "Workflows it may run (names, one per line)", "kind": "list", "default": []},
                 {"name": "web", "label": "May read web pages", "kind": "yes", "default": false},
                 {"name": "folder", "label": "Folder it may read and write (empty = none)", "kind": "text", "default": ""},
+                {"name": "docs", "label": "Documents it may search (folders, one per line; @offline-docs = JoyCreate's Offline Docs)", "kind": "list", "default": []},
+                {"name": "joycreate", "label": "JoyCreate tools it may use (names, one per line; JoyCreate must be open)", "kind": "list", "default": [], "help": "For example calendar_upcoming, docs_list, crm_search. Each call is written in JoyCreate's activity log."},
                 {"name": "memory", "label": "Remember earlier tasks under this name (empty = no memory)", "kind": "text", "default": ""},
                 {"name": "max_rounds", "label": "Most rounds", "kind": "number", "default": 8},
                 {"name": "must_finish", "label": "Fail if it does not finish in that many rounds", "kind": "yes", "default": false},
                 {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
-                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "text", "default": ""},
+                {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
                 {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": ""},
                 {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
                 {"name": "max_tokens", "label": "Longest answer per round (tokens)", "kind": "number", "default": 700},
@@ -1235,6 +1252,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         }
         "ai.ask" | "ai.classify" | "ai.extract" => crate::perms::ai(c.exec).and_then(|_| ai_ask(c)),
         "ai.agent" => crate::perms::ai(c.exec).and_then(|_| crate::agent::run(c)),
+        "ai.docs" => crate::docs::run(c),
         "email.send" | "email.read" => crate::mail::run(c),
         "db.postgres" => crate::pg::run(c),
         "browser.page" => crate::browser::run(c),
@@ -1616,6 +1634,25 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
     Ok((answer, json!({"model": v["model"], "tokens": v["usage"]["total_tokens"]})))
 }
 
+/// The models an AI address offers: its OpenAI-style /v1/models list, else Ollama's /api/tags.
+pub fn models(typed: &str, cred: &Option<crate::creds::Auth>) -> Value {
+    let chat = chat_url(typed, cred);
+    let v1 = chat.trim_end_matches("/chat/completions").to_string();
+    let get = |url: &str| -> Option<Value> {
+        let r = sign(agent(url, Duration::from_secs(8)).ok()?.get(url), cred).call().ok()?;
+        serde_json::from_str(&r.into_string().ok()?).ok()
+    };
+    let mut names: Vec<String> = get(&format!("{v1}/models")).map(|v| v["data"].as_array().into_iter().flatten().map(|m| text(&m["id"])).collect()).unwrap_or_default();
+    if names.is_empty() {
+        let root = v1.trim_end_matches("/v1");
+        names = get(&format!("{root}/api/tags")).map(|v| v["models"].as_array().into_iter().flatten().map(|m| text(&m["name"])).collect()).unwrap_or_default();
+    }
+    names.retain(|n| !n.is_empty());
+    names.sort();
+    names.dedup();
+    json!({"models": names, "from": v1})
+}
+
 /// The JSON inside an AI's answer (it may be wrapped in a code fence or in words).
 pub fn json_in(answer: &str) -> Result<Value, String> {
     let t = answer.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
@@ -1653,11 +1690,22 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
             _ => (c.text("system", i)?, c.text("prompt", i)?, c.flag("json", i)?),
         };
         let q = Chat { history: Vec::new(), url, model: c.text("model", i)?, system, prompt, json: as_json, max_tokens: c.num("max_tokens", i)? as u64, temperature: c.num("temperature", i)?, timeout: c.num("timeout", i)? };
-        jobs.push((q, c.text("into", i)?, if once { json!({}) } else { c.items()[i].clone() }));
+        let memory = if ty == "ai.ask" { c.text("memory", i)?.trim().to_string() } else { String::new() };
+        let turns = if memory.is_empty() { 0 } else { c.num("memory_turns", i).unwrap_or(10.0).clamp(1.0, 100.0) as usize };
+        jobs.push((q, c.text("into", i)?, if once { json!({}) } else { c.items()[i].clone() }, memory, turns));
     }
     let stop = c.exec.stop.clone();
-    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (q, into, item)| {
-        let (answer, info) = chat(q, &cred)?;
+    let at_once = if jobs.iter().any(|j| !j.3.is_empty()) { 1 } else { c.num("at_once", 0)? as usize };
+    let done = engine::side_by_side(&jobs, at_once, &stop, |_, (q, into, item, memory, turns)| {
+        let (answer, info) = if memory.is_empty() {
+            chat(q, &cred)?
+        } else {
+            let mut q = q.clone();
+            q.history = chat_memory(memory, *turns);
+            let (answer, info) = chat(&q, &cred)?;
+            remember_chat(memory, &q.prompt, &answer, *turns)?;
+            (answer, info)
+        };
         let value = if q.json { json_in(&answer)? } else { json!(answer) };
         let mut item = as_object(item);
         if into.trim().is_empty() && value.is_object() {
@@ -1675,6 +1723,44 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
         // a Switch after this step sends each kind its own way.
     }
     Ok(main(done))
+}
+
+/// Chat memory (`ai.ask` with a memory name): the last turns of each talk, kept in chats.json.
+static CHATS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn chat_memory(name: &str, turns: usize) -> Vec<Value> {
+    let _g = CHATS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = store::read_json(&store::home().join("chats.json")).unwrap_or(Value::Null);
+    let said = all[name].as_array().cloned().unwrap_or_default();
+    let skip = said.len().saturating_sub(turns * 2);
+    said.into_iter().skip(skip).filter(|m| m["role"].is_string() && m["content"].is_string()).collect()
+}
+
+pub fn remember_chat(name: &str, asked: &str, answer: &str, turns: usize) -> Result<(), String> {
+    let _g = CHATS.lock().unwrap_or_else(|e| e.into_inner());
+    let file = store::home().join("chats.json");
+    let mut all = store::read_json(&file).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    let mut said = all[name].as_array().cloned().unwrap_or_default();
+    said.push(json!({"role": "user", "content": asked.chars().take(8000).collect::<String>()}));
+    said.push(json!({"role": "assistant", "content": answer.chars().take(8000).collect::<String>()}));
+    // Keep a little more than is sent, so a later step can ask for more turns.
+    let keep = (turns * 2).max(40);
+    let skip = said.len().saturating_sub(keep);
+    all[name] = Value::Array(said.into_iter().skip(skip).collect());
+    // Talks not touched lately are dropped once there are many (oldest first).
+    if let Some(o) = all.as_object_mut() {
+        while o.len() > 2000 {
+            let first = o.keys().next().cloned().unwrap_or_default();
+            o.shift_remove(&first);
+        }
+    }
+    if let Some(o) = all.as_object_mut() {
+        // Move this talk to the end so the oldest stay first.
+        if let Some(v) = o.shift_remove(name) {
+            o.insert(name.to_string(), v);
+        }
+    }
+    store::write_json(&file, &all)
 }
 
 /// A.T.O.M's door in JoyCreate: one line in, one line back (as Joy Chat's @atom does).

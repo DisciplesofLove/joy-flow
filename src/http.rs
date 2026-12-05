@@ -115,6 +115,7 @@ pub fn serve(port: u16, open: bool) -> Result<(), String> {
         None => "127.0.0.1",
     };
     let listener = TcpListener::bind((addr, port)).map_err(|e| format!("can't listen on {addr}:{port}: {e} (is Joy Flow already running?)"))?;
+    crate::oauth::PORT.store(port, Ordering::Relaxed);
     let stale = store::close_stale_runs();
     engine::SERVING.store(true, Ordering::Relaxed);
     eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time)") } else { String::new() });
@@ -174,6 +175,11 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
             return fail(stream, 403, "Another web page may not use Joy Flow.");
         }
     }
+    // A service sends the browser back here after a one-click sign-in.
+    if req.method == "GET" && path == "/oauth/callback" {
+        let (status, html) = crate::oauth::finish(&req.query);
+        return send(stream, status, "text/html; charset=utf-8", &[], html.as_bytes());
+    }
     if req.method == "GET" && (path == "/" || path == "/index.html") {
         return send(stream, 200, "text/html; charset=utf-8", &[("Content-Security-Policy".into(), "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'".into())], UI.as_bytes());
     }
@@ -211,6 +217,11 @@ fn api(req: &Req) -> Api {
     match (m, parts.as_slice()) {
         ("GET", ["status"]) => Ok((200, json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "home": store::home().to_string_lossy(), "max_runs": engine::max_runs(), "going": engine::going().into_iter().map(|(r, w)| json!({"run": r, "workflow": w})).collect::<Vec<_>>(), "engine": nodes::engine_url(), "time": crate::clock::iso(crate::clock::now_ms()), "approvals": std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).filter(|a| a["status"] == "waiting").count()}))),
         ("GET", ["node-types"]) => Ok((200, nodes::catalog())),
+        ("GET", ["models"]) => {
+            let q = |k: &str| req.query.get(k).cloned().unwrap_or_default();
+            let cred = if q("credential").trim().is_empty() { None } else { Some(creds::auth(q("credential").trim()).map_err(bad)?) };
+            Ok((200, nodes::models(&q("url"), &cred)))
+        }
         ("GET", ["workflows"]) => {
             let going = engine::going();
             Ok((200, Value::Array(store::workflows().into_iter().map(|w| json!({"id": w["id"], "name": w["name"], "active": w["active"], "updated": w["updated"], "steps": w["nodes"].as_array().map(|n| n.len()), "triggers": w["nodes"].as_array().map(|n| n.iter().filter(|n| nodes::kind(n["type"].as_str().unwrap_or("")).map(|k| k.trigger).unwrap_or(false)).map(|n| n["type"].clone()).collect::<Vec<_>>()), "running": going.iter().filter(|(_, g)| w["id"] == g.as_str()).count()})).collect())))
@@ -404,6 +415,9 @@ fn api(req: &Req) -> Api {
                 Err(missing("run"))
             }
         }
+        ("GET", ["oauth"]) => Ok((200, crate::oauth::list())),
+        ("POST", ["oauth", "start"]) => Ok((200, crate::oauth::start(&body_json(req).map_err(bad)?).map_err(bad)?)),
+        ("GET", ["oauth", "status", state]) => Ok((200, crate::oauth::status(state))),
         ("GET", ["credentials"]) => Ok((200, json!({"saved": creds::list(), "kinds": creds::kinds()}))),
         ("POST", ["credentials"]) => {
             let b = body_json(req).map_err(bad)?;

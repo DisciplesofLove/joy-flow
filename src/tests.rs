@@ -733,7 +733,7 @@ fn ready_made_app_actions_send_the_right_request() {
         for o in a["ops"].as_array().unwrap() {
             let all = format!("{}{}{}{}", o["url"], o["body"], o["form"], o["text"]);
             for name in all.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n)).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '_')) {
-                assert!(name == "secret" || name == "unique" || !o["fields"][name].is_null(), "{} / {}: no field for {{{name}}}", a["app"], o["op"]);
+                assert!(name == "secret" || name == "unique" || (name == "raw" && o["mime"] == true) || !o["fields"][name].is_null(), "{} / {}: no field for {{{name}}}", a["app"], o["op"]);
             }
         }
     }
@@ -1280,4 +1280,151 @@ fn a_feed_starts_runs_for_new_entries_only() {
     assert_eq!((fresh[0]["id"].as_str(), fresh[0]["link"].as_str(), fresh[0]["summary"].as_str(), fresh[0]["published"].as_str()), (Some("g4"), Some("https://example.com/4"), Some("About 4"), Some("Tue, 01 Dec 2026 10:04:00 +0000")));
     assert!(crate::sched::new_entries(&node, "w1/f").unwrap().is_empty());
     assert!(crate::sched::new_entries(&json!({"params": {"url": "ftp://x"}}), "w1/g").is_err());
+}
+
+// ---- 0.6.0: AI kit, documents, one-click sign-in, more apps ----
+
+#[test]
+fn chat_memory_carries_the_talk_from_run_to_run() {
+    let _h = test_home("chatmem");
+    let (port, prompts) = fake_ai(vec!["Hello Ann.".into(), "Your name is Ann.".into()]);
+    let w = wf(&[("start", "trigger.manual", json!({})), ("ask", "ai.ask", json!({"prompt": "{{ $json.say }}", "memory": "{{ $json.who }}", "url": format!("http://127.0.0.1:{port}")}))], &["start>ask"]);
+    ok(w.clone(), vec![json!({"who": "ann", "say": "I am Ann"})]);
+    let r = ok(w.clone(), vec![json!({"who": "ann", "say": "What is my name?"})]);
+    assert_eq!(r[0]["answer"], "Your name is Ann.");
+    let p = prompts.lock().unwrap();
+    assert!(p[1].contains("I am Ann") && p[1].contains("Hello Ann.") && p[1].contains("What is my name?"), "{}", p[1]);
+    drop(p);
+    // Another name keeps its own talk.
+    ok(w, vec![json!({"who": "bob", "say": "Hi"})]);
+    assert!(!prompts.lock().unwrap()[2].contains("Ann"));
+    assert_eq!(crate::nodes::chat_memory("ann", 10).len(), 4);
+}
+
+#[test]
+fn documents_are_found_by_words_and_by_meaning_and_answered_from() {
+    let h = test_home("docs");
+    let folder = h.1.join("my-docs");
+    std::fs::create_dir_all(folder.join("deep")).unwrap();
+    std::fs::write(folder.join("refunds.md"), "# Refunds\n\nCustomers may ask for a refund within 30 days of buying.\n\nWe pay refunds back to the card used.").unwrap();
+    std::fs::write(folder.join("deep").join("shipping.txt"), "Shipping takes five working days. Parcels go by courier.").unwrap();
+    std::fs::write(folder.join("pets.html"), "<html><body><p>Our office dog is called Biscuit.</p><script>var x=1</script></body></html>").unwrap();
+    std::fs::write(folder.join("photo.png"), [0u8, 1, 2]).unwrap();
+    let f = folder.to_string_lossy().to_string();
+    let found = crate::docs::search(&[f.clone()], "how many days for a refund?", 2, None).unwrap();
+    assert_eq!(found[0]["name"], "refunds.md", "{found:?}");
+    assert!(found[0]["text"].as_str().unwrap().contains("30 days"));
+    // Web pages lose their tags; other files are left out.
+    let dog = crate::docs::search(&[f.clone()], "dog name", 1, None).unwrap();
+    assert!(dog[0]["text"].as_str().unwrap().contains("Biscuit") && !dog[0]["text"].as_str().unwrap().contains("var x"));
+    // By meaning: a stand-in embedding model that sees "money" in refunds and in "cash back".
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let n = calls.clone();
+    let port = fake_service(move |req| {
+        let body: Value = serde_json::from_str(req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")).unwrap_or(Value::Null);
+        if req.starts_with("POST /v1/embeddings") {
+            *n.lock().unwrap() += 1;
+            let data: Vec<Value> = body["input"].as_array().unwrap().iter().enumerate().map(|(i, t)| {
+                let t = t.as_str().unwrap().to_lowercase();
+                let money = (t.contains("refund") || t.contains("cash")) as i32 as f64;
+                json!({"index": i, "embedding": [money, 1.0 - money, 0.1]})
+            }).collect();
+            ("application/json".into(), json!({"data": data}).to_string())
+        } else {
+            assert!(body["messages"][0]["content"].as_str().unwrap().contains("[1] (refunds.md)"), "{body}");
+            ("application/json".into(), json!({"choices": [{"message": {"content": "Within 30 days [1]."}}]}).to_string())
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}");
+    let w = wf(&[("start", "trigger.manual", json!({})), ("search", "ai.docs", json!({"query": "{{ $json.q }}", "folders": [f.clone()], "most": 1, "by_meaning": true, "answer": true, "url": url}))], &["start>search"]);
+    let r = ok(w.clone(), vec![json!({"q": "can I get cash back?"})]);
+    assert_eq!((r[0]["found"][0]["name"].as_str().unwrap(), r[0]["answer"].as_str().unwrap()), ("refunds.md", "Within 30 days [1]."));
+    // The index is kept: a second search only embeds the question.
+    let before = *calls.lock().unwrap();
+    ok(w, vec![json!({"q": "cash?"})]);
+    assert_eq!(*calls.lock().unwrap(), before + 1);
+}
+
+#[test]
+fn an_agent_searches_documents_as_a_tool() {
+    let h = test_home("agentdocs");
+    let folder = h.1.join("kb");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("hours.md"), "The shop opens at 9 and closes at 5 on weekdays.").unwrap();
+    let (port, prompts) = fake_ai(vec![json!({"tool": "search_documents", "args": {"query": "opening hours shop"}}).to_string(), json!({"answer": "9 to 5"}).to_string()]);
+    let w = wf(&[("start", "trigger.manual", json!({"data": {"task": "When is the shop open?"}})), ("agent", "ai.agent", json!({"docs": [folder.to_string_lossy()], "url": format!("http://127.0.0.1:{port}")}))], &["start>agent"]);
+    let r = ok(w, vec![]);
+    assert_eq!(r[0]["answer"], "9 to 5");
+    let p = prompts.lock().unwrap();
+    assert!(p[0].contains("search_documents") && p[1].contains("closes at 5"), "{p:?}");
+}
+
+#[test]
+fn every_app_action_has_its_fields() {
+    let apps = crate::apps::catalog().as_array().unwrap();
+    assert!(apps.len() >= 50, "{} apps", apps.len());
+    let mut names = std::collections::HashSet::new();
+    let place = regex_lite::Regex::new(r"\{([a-z_]+)\}").unwrap();
+    for a in apps {
+        assert!(names.insert(a["app"].as_str().unwrap()), "two apps called {}", a["app"]);
+        assert!(!a["ops"].as_array().unwrap().is_empty());
+        for o in a["ops"].as_array().unwrap() {
+            let fields = o["fields"].as_object().unwrap();
+            let all = format!("{} {} {} {} {}", o["url"], o["body"], o["form"], o["text"], o["headers_from"]);
+            for cap in place.captures_iter(&all) {
+                let k = &cap[1];
+                assert!(fields.contains_key(k) || ["secret", "unique", "raw"].contains(&k), "{} / {}: {{{k}}} has no field", a["app"], o["op"]);
+            }
+            let url = o["url"].as_str().unwrap();
+            assert!(url.starts_with("https://") || url.starts_with('{'), "{} / {}: {url}", a["app"], o["op"]);
+            assert!(["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&o["method"].as_str().unwrap()));
+        }
+    }
+    // Gmail gets the whole message, base64url.
+    let raw = crate::apps::mime("ann@example.com", "Hi", "Hello there");
+    let back = crate::expr::unb64(&raw.replace('-', "+").replace('_', "/")).or_else(|| crate::expr::unb64(&(raw.replace('-', "+").replace('_', "/") + "="))).or_else(|| crate::expr::unb64(&(raw.replace('-', "+").replace('_', "/") + "=="))).unwrap();
+    let back = String::from_utf8(back).unwrap();
+    assert!(back.starts_with("To: ann@example.com\r\nSubject: Hi\r\n") && back.ends_with("\r\n\r\nHello there"), "{back}");
+}
+
+#[test]
+fn one_click_sign_in_swaps_the_code_and_saves_a_connection_that_refreshes() {
+    let _h = test_home("oneclick");
+    // S256: base64url(sha256(verifier)) without padding (checked against Python's hashlib).
+    assert_eq!(crate::oauth::challenge("dBjftJeZ4CVP-mJ92K1qUOkcWZ9wq3TjpBFcA6VnxVA"), "77I_9kwqZGA9P8RBm3wA4oegfWpJbGlIBmWwoAEL80c");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let s2 = seen.clone();
+    let port = fake_service(move |req| {
+        *s2.lock().unwrap() = req.to_string();
+        ("application/json".into(), json!({"access_token": "at-ONE-111", "refresh_token": "rt-ONE-222", "expires_in": 3600}).to_string())
+    });
+    assert!(crate::oauth::start(&json!({"provider": "github"})).unwrap_err().contains("client id"));
+    let started = crate::oauth::start(&json!({"provider": "x", "client_id": "cid-1", "client_secret": "csec-HUSH", "name": "My X", "token_url": format!("http://127.0.0.1:{port}/token")})).unwrap();
+    let url = started["url"].as_str().unwrap();
+    assert!(url.starts_with("https://x.com/i/oauth2/authorize?") && url.contains("code_challenge_method=S256") && url.contains("client_id=cid-1") && url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{url}");
+    let state = started["state"].as_str().unwrap().to_string();
+    assert_eq!(crate::oauth::status(&state)["status"], "waiting");
+    // A wrong state is turned away.
+    let mut q = std::collections::HashMap::new();
+    q.insert("state".to_string(), "nope".to_string());
+    q.insert("code".to_string(), "c".to_string());
+    assert_eq!(crate::oauth::finish(&q).0, 400);
+    q.insert("state".to_string(), state.clone());
+    q.insert("code".to_string(), "code-777".to_string());
+    let (code, page) = crate::oauth::finish(&q);
+    assert_eq!(code, 200, "{page}");
+    assert_eq!(crate::oauth::status(&state)["name"], "My X");
+    let req = seen.lock().unwrap().clone();
+    // X wants the app's id and secret as Basic auth, and the PKCE verifier with the code.
+    assert!(req.contains("Authorization: Basic ") && req.contains("code=code-777") && req.contains("code_verifier=") && !req.contains("csec-HUSH"), "{req}");
+    let (kind, d) = crate::creds::get("My X").unwrap();
+    assert_eq!((kind.as_str(), d["refresh_token"].as_str().unwrap(), d["auth_style"].as_str().unwrap()), ("oauth2", "rt-ONE-222", "basic"));
+    // The fresh token is used straight away, without another sign-in.
+    let a = crate::creds::auth("My X").unwrap();
+    assert!(a.headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer at-ONE-111"));
+    // The app is remembered (sealed) for next time, and not listed as a connection to pick.
+    let listed = crate::oauth::list();
+    let x = listed.as_array().unwrap().iter().find(|p| p["id"] == "x").unwrap();
+    assert_eq!((x["app_saved"].as_bool().unwrap(), x["client_id"].as_str().unwrap()), (true, "cid-1"));
+    assert!(!crate::creds::list().to_string().contains("csec-HUSH"));
 }

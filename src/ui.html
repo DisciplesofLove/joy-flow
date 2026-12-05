@@ -170,8 +170,14 @@ function undo(){if(!cur)return;snap();if(hpos>0)back(hpos-1);else toast("Nothing
 function redo(){if(!cur)return;if(hpos<hist.length-1)back(hpos+1);else toast("Nothing to redo.")}
 // Copy and paste of a step (also between workflows).
 let clip=null;
-function copyNode(){const n=cur&&cur.nodes.find(n=>n.id==sel);if(!n)return;clip=JSON.stringify(n);try{localStorage.setItem("joyflow-clip",clip)}catch(e){}toast("Copied '"+n.name+"'. Ctrl+V pastes it.")}
-function pasteNode(){let c=clip;try{c=c||localStorage.getItem("joyflow-clip")}catch(e){}if(!c||!cur)return;const n=JSON.parse(c);if(!kmap[n.type])return;n.id=uid();n.pos=[n.pos[0]+40,n.pos[1]+70];while(cur.nodes.some(x=>Math.abs(x.pos[0]-n.pos[0])<30&&Math.abs(x.pos[1]-n.pos[1])<30))n.pos[1]+=80;
+// Several steps at once: Shift+click adds or drops a step, Shift+drag on empty space draws a box, Ctrl+A takes all.
+let multi=new Set();
+const group=()=>{const g=new Set(multi);if(sel)g.add(sel);return g};
+function copyNode(){if(!cur)return;const g=group();if(g.size>1){const nodes=cur.nodes.filter(n=>g.has(n.id));clip=JSON.stringify({nodes,edges:cur.edges.filter(e=>g.has(e.from)&&g.has(e.to))});try{localStorage.setItem("joyflow-clip",clip)}catch(e){}toast("Copied "+nodes.length+" steps. Ctrl+V pastes them.");return}
+  const n=cur.nodes.find(n=>n.id==sel);if(!n)return;clip=JSON.stringify(n);try{localStorage.setItem("joyflow-clip",clip)}catch(e){}toast("Copied '"+n.name+"'. Ctrl+V pastes it.")}
+function pasteGroup(c){const ids={};const made=[];for(const n0 of c.nodes){if(!kmap[n0.type])continue;const n=JSON.parse(JSON.stringify(n0));ids[n.id]=uid();n.id=ids[n0.id];n.pos=[n.pos[0]+40,n.pos[1]+90];const base=n.name.replace(/ \d+$/,"");let i=2;while(cur.nodes.some(x=>x.name==n.name)||made.some(x=>x.name==n.name))n.name=base+" "+i++;made.push(n)}
+  cur.nodes.push(...made);for(const e of c.edges||[])if(ids[e.from]&&ids[e.to])cur.edges.push({...e,from:ids[e.from],to:ids[e.to]});multi=new Set(made.map(n=>n.id));sel=made.length?made[0].id:null;touch();draw();if(made[0])reveal(made[0]);toast("Pasted "+made.length+" steps.")}
+function pasteNode(){let c=clip;try{c=c||localStorage.getItem("joyflow-clip")}catch(e){}if(!c||!cur)return;const n=JSON.parse(c);if(Array.isArray(n.nodes))return pasteGroup(n);if(!kmap[n.type])return;multi.clear();n.id=uid();n.pos=[n.pos[0]+40,n.pos[1]+70];while(cur.nodes.some(x=>Math.abs(x.pos[0]-n.pos[0])<30&&Math.abs(x.pos[1]-n.pos[1])<30))n.pos[1]+=80;
   const base=n.name.replace(/ \d+$/,"");let i=2;while(cur.nodes.some(x=>x.name==n.name))n.name=base+" "+i++;cur.nodes.push(n);sel=n.id;touch();draw();reveal(n)}
 function uid(){return "n"+Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 
@@ -190,7 +196,7 @@ async function status(){try{const s=await api("GET","status");$("#stat").textCon
 async function loadList(){wfs=await api("GET","workflows");drawList()}
 async function leave(){if(dirty&&cur&&confirmSave()){await save()}}
 function confirmSave(){return true}
-async function openWf(id){try{await leave();cur=await api("GET","workflows/"+id);sel=null;lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();draw();fit();loadList()}catch(e){fail(e)}}
+async function openWf(id){try{await leave();cur=await api("GET","workflows/"+id);sel=null;multi.clear();lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();draw();fit();loadList()}catch(e){fail(e)}}
 async function newWf(){try{await leave();cur=await api("POST","workflows",{name:"My workflow",nodes:[{id:uid(),type:"trigger.manual",name:"Run by hand",params:{},pos:[80,160]}],edges:[]});sel=null;lastRun=null;dirty=false;resetHist();draw();fit();loadList()}catch(e){fail(e)}}
 async function save(){if(!cur)return;try{cur.name=$("#name").value||"My workflow";cur=await api("PUT","workflows/"+cur.id,cur);dirty=false;$("#dirty").textContent="saved";loadList();return true}catch(e){fail(e);return false}}
 async function delWf(){if(!cur||!confirm("Delete '"+cur.name+"' and its run history?"))return;try{await api("DELETE","workflows/"+cur.id);cur=null;dirty=false;await loadList();if(wfs.length)openWf(wfs[0].id);else newWf()}catch(e){fail(e)}}
@@ -224,7 +230,7 @@ function draw(){
   if(!cur)return;drawTop();const world=$("#world");world.querySelectorAll(".node").forEach(n=>n.remove());
   $("#empty").style.display=cur.nodes.length?"none":"flex";
   for(const n of cur.nodes){const k=kmap[n.type];const st=stepOf(n.id);const bad=st&&st.some(s=>s.error&&!s.out);
-    const d=el("div","node"+(n.id==sel?" sel":"")+(n.disabled?" off":"")+(st?(bad?" err":" ok"):""));d.dataset.id=n.id;d.style.left=n.pos[0]+"px";d.style.top=n.pos[1]+"px";d.style.height=nodeH(n)+"px";
+    const d=el("div","node"+(n.id==sel||multi.has(n.id)?" sel":"")+(n.disabled?" off":"")+(st?(bad?" err":" ok"):""));d.dataset.id=n.id;d.style.left=n.pos[0]+"px";d.style.top=n.pos[1]+"px";d.style.height=nodeH(n)+"px";
     if(n.type=="note"){d.className="node note"+(n.id==sel?" sel":"");d.innerHTML=`<div class="tx">${esc(n.params.text||"")}</div>`;d.onmousedown=ev=>startDrag(ev,n);world.append(d);continue}
     d.innerHTML=`<div class="hd"><b style="background:${COL[k.group]||"#888"}"></b><span>${esc(n.name)}</span></div><div class="ty">${esc(k.label)}</div>`;
     if(n.pinned&&n.pinned.length)d.append(el("div","pin","pinned"));
@@ -246,9 +252,12 @@ function zoomBy(f,cx,cy){const c=$("#canvas").getBoundingClientRect();cx=cx??c.w
 function fit(){if(!cur||!cur.nodes.length)return;const c=$("#canvas").getBoundingClientRect();const xs=cur.nodes.map(n=>n.pos[0]),ys=cur.nodes.map(n=>n.pos[1]);const w=Math.max(...xs)+210-Math.min(...xs),h=Math.max(...ys)+90-Math.min(...ys);
   view.z=Math.min(1,Math.max(.3,Math.min((c.width-120)/w,(c.height-120)/h)));view.x=(c.width-w*view.z)/2-Math.min(...xs)*view.z;view.y=(c.height-h*view.z)/2-Math.min(...ys)*view.z;applyView()}
 function toWorld(ev){const c=$("#canvas").getBoundingClientRect();return[(ev.clientX-c.left-view.x)/view.z,(ev.clientY-c.top-view.y)/view.z]}
-function startDrag(ev,n){if(ev.target.classList.contains("port"))return;ev.stopPropagation();const s=toWorld(ev),o=[...n.pos];let moved=false;
-  const mv=e=>{const p=toWorld(e);n.pos=[Math.round(o[0]+p[0]-s[0]),Math.round(o[1]+p[1]-s[1])];moved=true;const d=document.querySelector(`.node[data-id="${n.id}"]`);d.style.left=n.pos[0]+"px";d.style.top=n.pos[1]+"px";drawEdges()};
-  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);if(moved)touch();if(sel!=n.id||!moved){sel=n.id;if(!moved)tab=stepOf(n.id)?tab:"settings";draw()}};
+function startDrag(ev,n){if(ev.target.classList.contains("port"))return;ev.stopPropagation();
+  if(ev.shiftKey){if(multi.has(n.id)||sel==n.id){multi.delete(n.id);if(sel==n.id){sel=[...multi][0]||null;if(sel)multi.delete(sel)}}else{if(sel)multi.add(sel);sel=n.id}draw();return}
+  const g=group();if(!g.has(n.id)){multi.clear();g.clear();g.add(n.id)}const moving=cur.nodes.filter(x=>g.has(x.id)),starts=moving.map(x=>[...x.pos]);
+  const s=toWorld(ev);let moved=false;
+  const mv=e=>{const p=toWorld(e);moving.forEach((x,i)=>{x.pos=[Math.round(starts[i][0]+p[0]-s[0]),Math.round(starts[i][1]+p[1]-s[1])];const d=document.querySelector(`.node[data-id="${x.id}"]`);if(d){d.style.left=x.pos[0]+"px";d.style.top=x.pos[1]+"px"}});moved=true;drawEdges()};
+  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);if(moved)touch();if(!moved)multi.clear();if(sel!=n.id||!moved){sel=n.id;if(!moved)tab=stepOf(n.id)?tab:"settings";draw()}};
   addEventListener("mousemove",mv);addEventListener("mouseup",up)}
 function startEdge(ev,n,port){ev.stopPropagation();ev.preventDefault();const a=portPos(n.id,port,true);
   const mv=e=>drawEdges([a,toWorld(e)]);
@@ -256,12 +265,19 @@ function startEdge(ev,n,port){ev.stopPropagation();ev.preventDefault();const a=p
     if(t&&t.classList.contains("port")&&t.classList.contains("in")){to=t.dataset.node;inp=t.dataset.port}else{const nd=t&&t.closest&&t.closest(".node");if(nd){to=nd.dataset.id;const k=kmap[cur.nodes.find(x=>x.id==to).type];if(!k.inputs.length)to=null;else{const used=cur.edges.filter(x=>x.to==to).map(x=>x.in);inp=k.inputs.find(p=>!used.includes(p))||k.inputs[0]}}}
     if(to&&!cur.edges.some(x=>x.from==n.id&&x.out==port&&x.to==to&&x.in==inp)){cur.edges.push({from:n.id,out:port,to,in:inp});touch()}draw()};
   addEventListener("mousemove",mv);addEventListener("mouseup",up)}
-$("#canvas").addEventListener("mousedown",ev=>{if(ev.target.closest(".node")||ev.target.closest("#zoom")||ev.target.closest("#runbar")||ev.target.tagName=="path")return;const s=[ev.clientX,ev.clientY],o=[view.x,view.y];let moved=false;
+$("#canvas").addEventListener("mousedown",ev=>{if(ev.target.closest(".node")||ev.target.closest("#zoom")||ev.target.closest("#runbar")||ev.target.tagName=="path")return;
+  if(ev.shiftKey&&cur){const a=toWorld(ev),box=el("div");box.style.cssText="position:absolute;border:1px dashed var(--accent);background:#6c8cff22;pointer-events:none";$("#world").append(box);let b=a;
+    const mv=e=>{b=toWorld(e);box.style.left=Math.min(a[0],b[0])+"px";box.style.top=Math.min(a[1],b[1])+"px";box.style.width=Math.abs(b[0]-a[0])+"px";box.style.height=Math.abs(b[1]-a[1])+"px"};
+    const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);box.remove();const[x1,x2]=[Math.min(a[0],b[0]),Math.max(a[0],b[0])],[y1,y2]=[Math.min(a[1],b[1]),Math.max(a[1],b[1])];
+      for(const n of cur.nodes)if(n.pos[0]+210>x1&&n.pos[0]<x2&&n.pos[1]+nodeH(n)>y1&&n.pos[1]<y2)multi.add(n.id);if(!sel&&multi.size){sel=[...multi][0];multi.delete(sel)}draw()};
+    addEventListener("mousemove",mv);addEventListener("mouseup",up);return}
+  const s=[ev.clientX,ev.clientY],o=[view.x,view.y];let moved=false;
   const mv=e=>{view.x=o[0]+e.clientX-s[0];view.y=o[1]+e.clientY-s[1];moved=true;applyView()};
-  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);if(!moved&&sel){sel=null;draw()}};
+  const up=()=>{removeEventListener("mousemove",mv);removeEventListener("mouseup",up);if(!moved&&(sel||multi.size)){sel=null;multi.clear();draw()}};
   addEventListener("mousemove",mv);addEventListener("mouseup",up)});
 $("#canvas").addEventListener("wheel",ev=>{ev.preventDefault();const c=$("#canvas").getBoundingClientRect();zoomBy(ev.deltaY<0?1.1:.91,ev.clientX-c.left,ev.clientY-c.top)},{passive:false});
-addEventListener("keydown",ev=>{if((ev.key=="Delete"||ev.key=="Backspace")&&sel&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){removeNode(sel)}const typing=/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName),cm=ev.ctrlKey||ev.metaKey,key=ev.key.toLowerCase();
+addEventListener("keydown",ev=>{if((ev.key=="Delete"||ev.key=="Backspace")&&sel&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){if(multi.size){const g=group();cur.nodes=cur.nodes.filter(n=>!g.has(n.id));cur.edges=cur.edges.filter(e=>!g.has(e.from)&&!g.has(e.to));multi.clear();sel=null;touch();draw()}else removeNode(sel)}
+  if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()=="a"&&cur&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){ev.preventDefault();multi=new Set(cur.nodes.map(n=>n.id));sel=[...multi][0]||null;multi.delete(sel);draw()}const typing=/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName),cm=ev.ctrlKey||ev.metaKey,key=ev.key.toLowerCase();
   if(cm&&!typing&&key=="z"){ev.preventDefault();ev.shiftKey?redo():undo()}if(cm&&!typing&&key=="y"){ev.preventDefault();redo()}
   if(cm&&!typing&&key=="c"&&sel&&!String(getSelection())){copyNode()}if(cm&&!typing&&key=="v"){pasteNode()}if(cm&&!typing&&key=="d"&&sel){ev.preventDefault();copyNode();pasteNode()}
   if(cm&&key=="f"){ev.preventDefault();$("#find").focus();$("#find").select()}
@@ -299,6 +315,7 @@ function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);
     else if(f.kind=="code"){inp=el("textarea","code");inp.spellcheck=false;inp.value=v;inp.oninput=()=>set(inp.value);inp.onkeydown=e=>{if(e.key=="Tab"){e.preventDefault();const a=inp.selectionStart;inp.value=inp.value.slice(0,a)+"  "+inp.value.slice(inp.selectionEnd);inp.selectionStart=inp.selectionEnd=a+2;set(inp.value)}}}
     else if(f.kind=="json"){inp=el("textarea");inp.value=typeof v=="string"?v:JSON.stringify(v,null,2);inp.onchange=()=>{let t=inp.value;try{set(JSON.parse(t))}catch(e){set(t)}}}
     else if(f.kind=="list"){inp=el("textarea");inp.value=Array.isArray(v)?v.join("\n"):v;inp.onchange=()=>set(inp.value.split("\n").filter(l=>l!==""))}
+    else if(f.kind=="model"){inp=el("input");inp.value=v;inp.placeholder="(the loaded one)";inp.oninput=()=>set(inp.value);const dl=el("datalist");dl.id="ml"+Math.random().toString(36).slice(2);inp.setAttribute("list",dl.id);w.append(dl);models(n.params.credential||"",n.params.url||"").then(ms=>{for(const m of ms)dl.append(new Option(m,m));if(ms.length)inp.title=ms.length+" models to pick from: click the box or start typing"})}
     else if(f.kind=="credential"){inp=el("select");inp.append(new Option("(none)",""));for(const c of creds)if(!f.only||f.only.includes(c.kind))inp.append(new Option(c.name,c.name));if(v&&!creds.some(c=>c.name==v))inp.append(new Option(v+" (missing)",v));inp.value=v||"";inp.onchange=()=>set(inp.value)}
     else if(f.kind=="workflow"){inp=el("select");inp.append(new Option("(pick one)",""));for(const x of wfs)if(x.id!=cur.id)inp.append(new Option(x.name,x.name));if(v&&!wfs.some(x=>x.name==v))inp.append(new Option(v,v));inp.value=v||"";inp.onchange=()=>set(inp.value)}
     else if(f.kind=="fields"){inp=el("div");const rows=Array.isArray(v)?v:[];const redo=()=>{inp.innerHTML="";rows.forEach((r,i)=>{const row=el("div","frow");const a=el("input");a.placeholder="field";a.value=r.name??"";const b=el("input");b.placeholder="value or {{ expression }}";b.value=typeof r.value=="string"?r.value:JSON.stringify(r.value);const x=el("button","ghost","✕");
@@ -311,6 +328,8 @@ function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);
   if(n.type=="trigger.webhook")pb.append(el("div","help",`Address: <b>${location.origin}/webhook/${esc(n.params.path||"my-hook")}</b><br>Works while the workflow is switched on. To try it while off, use /webhook-test/ in place of /webhook/.`));
   pb.append(el("div","help",'<br>Tip: put <b>{{ $json.field }}</b> anywhere to use the data of the item coming in. <b>{{ $("Step name").json.field }}</b> reads another step.'))}
 
+// Models the AI address offers (Ollama, Joy Engine or any OpenAI-style service), for the model boxes.
+function models(cred,url){const k=cred+"|"+url;models.c=models.c||{};if(!models.c[k])models.c[k]=api("GET","models?credential="+encodeURIComponent(cred)+"&url="+encodeURIComponent(url)).then(r=>r.models||[]).catch(()=>[]);return models.c[k]}
 async function runNow(){if(!cur)return;if(!(await save()))return;const b=$("#runbtn");b.disabled=true;const bar=$("#runbar");bar.style.display="block";bar.innerHTML="Running...";
   try{const r=await api("POST","workflows/"+cur.id+"/run",{});await follow(r.run)}catch(e){fail(e);bar.style.display="none"}b.disabled=false}
 async function follow(id){const bar=$("#runbar");let run;for(;;){run=await api("GET","runs/"+id);lastRun=run;draw();if(!["running","queued"].includes(run.status))break;bar.style.display="block";bar.innerHTML=`Running... <button onclick="api('POST','runs/${id}/stop')">Stop</button>`;await new Promise(z=>setTimeout(z,350))}
@@ -340,9 +359,11 @@ async function explainRun(id){modal(`<h3 style="margin-top:0">Why did it fail?</
 async function loadCreds(){try{const c=await api("GET","credentials");creds=c.saved;loadCreds.kinds=c.kinds}catch(e){}}
 async function showSignins(edit){await loadCreds();const kinds=loadCreds.kinds;const ed=creds.find(c=>c.name==edit);
   modal(`<h3 style="margin-top:0">Connections</h3><div class="help">Everything Joy Flow can sign in to or talk to: web services (APIs), OAuth accounts, AI services and MCP tool servers. Secrets are sealed on this computer, never shown again, and blanked out of the run history.</div>
-  <table><tr><th>Name</th><th>Kind</th><th>Details</th><th></th></tr>${creds.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc((kinds.find(k=>k.kind==c.kind)||{}).label||c.kind)}</td><td class="help">${esc(Object.entries(c.shown||{}).filter(([k,v])=>v).map(([k,v])=>k+": "+String(v).split("\n").join(" ")).join(" · ").slice(0,90))}</td><td style="white-space:nowrap"><button class="ghost" data-test="${esc(c.name)}">Test</button><button class="ghost" data-edit="${esc(c.name)}">Edit</button><button class="ghost" data-del="${esc(c.name)}">Remove</button></td></tr>`).join("")}</table>
+  <h4>Sign in with one click</h4><div id="oneclick" style="display:flex;flex-wrap:wrap;gap:6px"></div><div id="ocf"></div>
+  <table><tr><th>Name</th><th>Kind</th><th>Details</th><th></th></tr>${creds.filter(c=>c.kind!="oauth-app").map(c=>`<tr><td>${esc(c.name)}</td><td>${esc((kinds.find(k=>k.kind==c.kind)||{}).label||c.kind)}</td><td class="help">${esc(Object.entries(c.shown||{}).filter(([k,v])=>v).map(([k,v])=>k+": "+String(v).split("\n").join(" ")).join(" · ").slice(0,90))}</td><td style="white-space:nowrap"><button class="ghost" data-test="${esc(c.name)}">Test</button><button class="ghost" data-edit="${esc(c.name)}">Edit</button><button class="ghost" data-del="${esc(c.name)}">Remove</button></td></tr>`).join("")}</table>
   <h4>${ed?"Edit '"+esc(ed.name)+"'":"Add a connection"}</h4><div class="frow"><input id="cn" placeholder="Name, e.g. My shop API" value="${esc(ed?ed.name:"")}" ${ed?"readonly":""}><select id="ck" ${ed?"disabled":""}>${kinds.map(k=>`<option value="${k.kind}">${esc(k.label)}</option>`).join("")}</select></div><div id="ch" class="help"></div><div id="cf"></div><div id="ct" class="help"></div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button>${ed?'<button onclick="showSignins()">Cancel edit</button>':""}<button class="primary" id="cs">Save connection</button></div>`);
   if(ed)$("#ck").value=ed.kind;
+  oneClick();
   const SECRET=["token","password","value","client_secret","refresh_token","env"],LONG=["args","env","headers"];
   const fields=()=>{const k=kinds.find(k=>k.kind==$("#ck").value);$("#ch").textContent=k.help||"";const sh=(ed&&ed.shown)||{};
     $("#cf").innerHTML=k.fields.length?k.fields.map(f=>`<label class="f">${esc(f.replace(/_/g," "))}${ed&&SECRET.includes(f)?" (leave empty to keep the saved one)":""}</label>${f=="auth"?`<select data-f="auth">${["bearer","basic","header","query","none"].map(o=>`<option ${sh.auth==o?"selected":""}>${o}</option>`).join("")}</select>`:LONG.includes(f)?`<textarea data-f="${f}">${esc(sh[f]||"")}</textarea>`:`<input data-f="${f}" type="${SECRET.includes(f)?"password":"text"}" value="${esc(sh[f]||"")}">`}`).join(""):`<label class="f">Fields as JSON</label><textarea id="cj">{"key": ""}</textarea>`};$("#ck").onchange=fields;fields();
@@ -350,6 +371,15 @@ async function showSignins(edit){await loadCreds();const kinds=loadCreds.kinds;c
   document.querySelectorAll("#mbody [data-edit]").forEach(b=>b.onclick=()=>showSignins(b.dataset.edit));
   document.querySelectorAll("#mbody [data-test]").forEach(b=>b.onclick=async()=>{b.textContent="Testing...";try{const r=await api("POST","credentials/"+encodeURIComponent(b.dataset.test)+"/test",{});$("#ct").textContent=b.dataset.test+": "+r.result;$("#ct").style.color=r.ok?"var(--ok)":"var(--bad)"}catch(e){$("#ct").textContent=e.message;$("#ct").style.color="var(--bad)"}b.textContent="Test"});
   $("#cs").onclick=async()=>{try{let data={};if($("#cj"))data=JSON.parse($("#cj").value);else document.querySelectorAll("#cf [data-f]").forEach(i=>data[i.dataset.f]=i.value);await api("POST","credentials",{name:$("#cn").value,kind:$("#ck").value,data});toast("Saved.");showSignins();drawPanel()}catch(e){fail(e)}}}
+// One-click sign-in: the service's own page opens in the browser and sends it back here.
+async function oneClick(){const box=$("#oneclick");if(!box)return;let list=[];try{list=await api("GET","oauth")}catch(e){return}
+  for(const p of list){const b=el("button",null,esc(p.label.split(" (")[0]));b.title=p.label;b.onclick=()=>oneClickForm(p);box.append(b)}
+  const t=el("button",null,"Telnyx");t.title="Telnyx uses an API key";t.onclick=()=>{$("#cn").value="Telnyx";$("#ck").value="bearer";$("#ck").onchange();$("#ch").textContent="Telnyx: portal.telnyx.com > Account settings > Keys & Credentials > API Keys. Paste the key below. Then use Use an app > Telnyx.";$("#cn").focus()};box.append(t)}
+function oneClickForm(p){const f=$("#ocf");f.innerHTML=`<div class="help" style="margin:8px 0">${esc(p.setup)}</div><label class="f">Callback address to give ${esc(p.label.split(" (")[0])}</label><input readonly value="${esc(p.callback)}" onclick="this.select()">
+  <div class="frow" style="margin-top:6px"><input id="oid" placeholder="Client ID" value="${esc(p.client_id||"")}"><input id="osec" type="password" placeholder="${p.secret_needed?"Client secret":"Client secret (not needed)"}${p.app_saved?" (saved)":""}"></div>
+  <div class="frow"><input id="onm" placeholder="Name for the connection" value="${esc(p.label.split(" (")[0])}"></div><label class="f">What it may do (scopes)</label><input id="osc" value="${esc(p.scope)}"><div id="ost" class="help"></div><div style="text-align:right;margin-top:6px"><button class="primary" id="ogo">Sign in to ${esc(p.label.split(" (")[0])}</button></div>`;
+  $("#ogo").onclick=async()=>{try{const r=await api("POST","oauth/start",{provider:p.id,client_id:$("#oid").value,client_secret:$("#osec").value,name:$("#onm").value,scope:$("#osc").value});window.open(r.url,"_blank");$("#ost").innerHTML=`Finish signing in in the browser tab that opened. No tab? <a style="color:var(--accent)" target="_blank" href="${esc(r.url)}">Open the sign-in page</a>.`;
+    for(let i=0;i<400;i++){await new Promise(z=>setTimeout(z,1500));const s=await api("GET","oauth/status/"+r.state);if(s.status=="done"){toast("Signed in: saved as '"+s.name+"'.");showSignins();drawPanel();return}if(s.status=="failed"){$("#ost").textContent=s.error;$("#ost").style.color="var(--bad)";return}if(!$("#ost"))return}}catch(e){fail(e)}}}
 async function findTools(n,out,b){b.disabled=true;b.textContent="Asking the server...";out.innerHTML="";try{const r=await api("POST","mcp/tools",{type:n.type,params:n.params});const tools=r.tools||[];out.append(el("div","help",tools.length+" tool"+(tools.length==1?"":"s")+". Click one to use it."));
     for(const t of tools){const d=el("div","kind",`<b style="background:var(--ai)"></b><span><b style="all:unset;font-weight:600">${esc(t.name)}</b><div class="help">${esc((t.about||"").slice(0,160))}</div></span>`);d.style.alignItems="flex-start";
       d.onclick=()=>{n.params.tool=t.name;const a={};for(const[k,v]of Object.entries(t.settings||{}))if((t.required||[]).includes(k)||Object.keys(t.settings).length<=6)a[k]=v.default??(v.type=="number"||v.type=="integer"?0:v.type=="boolean"?false:v.type=="array"?[]:v.type=="object"?{}:"");n.params.arguments=a;touch();drawPanel();toast("Tool set. Fill in its settings above.")};out.append(d)}}catch(e){const d=el("div","help",esc(e.message));d.style.color="var(--bad)";out.append(d)}b.disabled=false;b.textContent="Find this server's tools"}
