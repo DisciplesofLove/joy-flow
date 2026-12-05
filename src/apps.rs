@@ -351,57 +351,7 @@ fn s3(c: &mut Ctx) -> Result<Ports, String> {
 /// `{secret}` is the connection's key. Written from the services' public API descriptions.
 pub fn catalog() -> &'static Value {
     static C: OnceLock<Value> = OnceLock::new();
-    C.get_or_init(|| {
-        json!([
-            {"app": "Slack", "connection": "API key (Bearer token) with your Slack bot token (xoxb-...)", "ops": [
-                {"op": "Send a message", "method": "POST", "url": "https://slack.com/api/chat.postMessage", "body": {"channel": "{channel}", "text": "{text}"}, "fields": {"channel": "#general", "text": "{{ $json.message }}"}, "ok": "ok"}]},
-            {"app": "Discord", "connection": "none: the webhook address is the key", "ops": [
-                {"op": "Send a message (webhook)", "method": "POST", "url": "{webhook_url}", "body": {"content": "{text}"}, "fields": {"webhook_url": "https://discord.com/api/webhooks/...", "text": "{{ $json.message }}"}}]},
-            {"app": "Microsoft Teams", "connection": "none: the webhook address is the key", "ops": [
-                {"op": "Send a message (incoming webhook)", "method": "POST", "url": "{webhook_url}", "body": {"text": "{text}"}, "fields": {"webhook_url": "https://...webhook.office.com/...", "text": "{{ $json.message }}"}}]},
-            {"app": "Telegram", "connection": "API key (Bearer token) holding your bot token", "ops": [
-                {"op": "Send a message", "method": "POST", "url": "https://api.telegram.org/bot{secret}/sendMessage", "body": {"chat_id": "{chat_id}", "text": "{text}"}, "fields": {"chat_id": "", "text": "{{ $json.message }}"}, "ok": "ok", "no_auth": true}]},
-            {"app": "Matrix", "connection": "API key (Bearer token) with your access token", "ops": [
-                {"op": "Send a message", "method": "PUT", "url": "{homeserver}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{unique}", "body": {"msgtype": "m.text", "body": "{text}"}, "fields": {"homeserver": "https://matrix.org", "room_id": "!room:matrix.org", "text": "{{ $json.message }}"}}]},
-            {"app": "WhatsApp (Cloud API)", "connection": "API key (Bearer token) with your access token", "ops": [
-                {"op": "Send a text", "method": "POST", "url": "https://graph.facebook.com/v19.0/{phone_number_id}/messages", "body": {"messaging_product": "whatsapp", "to": "{to}", "type": "text", "text": {"body": "{text}"}}, "fields": {"phone_number_id": "", "to": "", "text": "{{ $json.message }}"}}]},
-            {"app": "Twilio (SMS)", "connection": "User name and password: account SID and auth token", "ops": [
-                {"op": "Send a text", "method": "POST", "url": "https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json", "form": {"To": "{to}", "From": "{from}", "Body": "{text}"}, "fields": {"account_sid": "", "to": "+1...", "from": "+1...", "text": "{{ $json.message }}"}}]},
-            {"app": "ntfy", "connection": "none for public topics", "ops": [
-                {"op": "Publish a notification", "method": "POST", "url": "{server}/{topic}", "text": "{text}", "fields": {"server": "https://ntfy.sh", "topic": "my-topic", "text": "{{ $json.message }}"}}]},
-            {"app": "Pushover", "connection": "API key (Bearer token) holding your application token", "ops": [
-                {"op": "Send a notification", "method": "POST", "url": "https://api.pushover.net/1/messages.json", "form": {"token": "{secret}", "user": "{user_key}", "message": "{text}"}, "fields": {"user_key": "", "text": "{{ $json.message }}"}, "no_auth": true}]},
-            {"app": "Mastodon", "connection": "API key (Bearer token) with your access token", "ops": [
-                {"op": "Post a status", "method": "POST", "url": "{instance}/api/v1/statuses", "body": {"status": "{text}"}, "fields": {"instance": "https://mastodon.social", "text": "{{ $json.message }}"}}]},
-            {"app": "GitHub", "connection": "API key (Bearer token) with a personal access token", "headers": {"Accept": "application/vnd.github+json"}, "ops": [
-                {"op": "Create an issue", "method": "POST", "url": "https://api.github.com/repos/{owner}/{repo}/issues", "body": {"title": "{title}", "body": "{body}"}, "fields": {"owner": "", "repo": "", "title": "{{ $json.title }}", "body": ""}},
-                {"op": "List open issues", "method": "GET", "url": "https://api.github.com/repos/{owner}/{repo}/issues?state=open&per_page=50", "fields": {"owner": "", "repo": ""}, "items": ""},
-                {"op": "Comment on an issue", "method": "POST", "url": "https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments", "body": {"body": "{body}"}, "fields": {"owner": "", "repo": "", "number": "{{ $json.number }}", "body": ""}}]},
-            {"app": "Google Sheets", "connection": "OAuth 2 (token_url https://oauth2.googleapis.com/token, scope https://www.googleapis.com/auth/spreadsheets)", "ops": [
-                {"op": "Add a row", "method": "POST", "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}/values/{range}:append?valueInputOption=USER_ENTERED", "body": {"values": ["{row}"]}, "fields": {"spreadsheet_id": "", "range": "Sheet1!A1", "row": "{{ [$json.name, $json.email] }}"}},
-                {"op": "Read rows", "method": "GET", "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}/values/{range}", "fields": {"spreadsheet_id": "", "range": "Sheet1!A1:D100"}, "items": "values"}]},
-            {"app": "Google Calendar", "connection": "OAuth 2 (token_url https://oauth2.googleapis.com/token, scope https://www.googleapis.com/auth/calendar)", "ops": [
-                {"op": "List coming events", "method": "GET", "url": "https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events?timeMin={from}&singleEvents=true&orderBy=startTime&maxResults={most}", "fields": {"calendar_id": "primary", "from": "{{ $now }}", "most": "10"}, "items": "items"},
-                {"op": "Add an event", "method": "POST", "url": "https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events", "body": {"summary": "{title}", "description": "{details}", "start": {"dateTime": "{start}"}, "end": {"dateTime": "{end}"}}, "fields": {"calendar_id": "primary", "title": "{{ $json.title }}", "details": "", "start": "2026-12-24T10:00:00-05:00", "end": "2026-12-24T11:00:00-05:00"}}]},
-            {"app": "Notion", "connection": "API key (Bearer token) with your integration secret", "headers": {"Notion-Version": "2022-06-28"}, "ops": [
-                {"op": "Add a page to a database", "method": "POST", "url": "https://api.notion.com/v1/pages", "body": {"parent": {"database_id": "{database_id}"}, "properties": {"Name": {"title": [{"text": {"content": "{title}"}}]}}}, "fields": {"database_id": "", "title": "{{ $json.title }}"}},
-                {"op": "List a database's pages", "method": "POST", "url": "https://api.notion.com/v1/databases/{database_id}/query", "body": {}, "fields": {"database_id": ""}, "items": "results"}]},
-            {"app": "Airtable", "connection": "API key (Bearer token) with a personal access token", "ops": [
-                {"op": "List records", "method": "GET", "url": "https://api.airtable.com/v0/{base_id}/{table}", "fields": {"base_id": "", "table": ""}, "items": "records"},
-                {"op": "Add a record", "method": "POST", "url": "https://api.airtable.com/v0/{base_id}/{table}", "body": {"fields": "{fields}"}, "fields": {"base_id": "", "table": "", "fields": "{{ $json }}"}}]},
-            {"app": "Todoist", "connection": "API key (Bearer token) with your API token", "ops": [
-                {"op": "Add a task", "method": "POST", "url": "https://api.todoist.com/rest/v2/tasks", "body": {"content": "{task}", "due_string": "{due}"}, "fields": {"task": "{{ $json.task }}", "due": "today"}}]},
-            {"app": "Trello", "connection": "API key (Bearer token) holding your Trello token; your API key goes in the 'key' field", "ops": [
-                {"op": "Add a card", "method": "POST", "url": "https://api.trello.com/1/cards?idList={list_id}&name={name}&desc={details}&key={key}&token={secret}", "fields": {"list_id": "", "name": "{{ $json.title }}", "details": "", "key": ""}, "no_auth": true}]},
-            {"app": "Home Assistant", "connection": "API key (Bearer token) with a long-lived access token", "ops": [
-                {"op": "Call a service", "method": "POST", "url": "{address}/api/services/{domain}/{service}", "body": {"entity_id": "{entity_id}"}, "fields": {"address": "http://homeassistant.local:8123", "domain": "light", "service": "turn_on", "entity_id": "light.living_room"}},
-                {"op": "Read a state", "method": "GET", "url": "{address}/api/states/{entity_id}", "fields": {"address": "http://homeassistant.local:8123", "entity_id": "sensor.temperature"}}]},
-            {"app": "Stripe", "connection": "API key (Bearer token) with a restricted key", "ops": [
-                {"op": "List recent payments", "method": "GET", "url": "https://api.stripe.com/v1/charges?limit={most}", "fields": {"most": "10"}, "items": "data"}]},
-            {"app": "Weather (Open-Meteo)", "connection": "none", "ops": [
-                {"op": "Forecast for a place", "method": "GET", "url": "https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m,wind_speed_10m,precipitation&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto", "fields": {"latitude": "40.71", "longitude": "-74.01"}}]}
-        ])
-    })
+    C.get_or_init(|| serde_json::from_str(include_str!("apps.json")).expect("apps.json is valid"))
 }
 
 /// Fills `{name}` places. A text that is exactly one place keeps the value's type.
@@ -426,6 +376,13 @@ fn place(v: &Value, values: &Map<String, Value>, in_url: bool) -> Value {
     }
 }
 
+/// An email as Gmail's API takes it: the whole message, base64url.
+pub fn mime(to: &str, subject: &str, body: &str) -> String {
+    let subject = if subject.is_ascii() { subject.to_string() } else { format!("=?UTF-8?B?{}?=", expr::b64(subject.as_bytes())) };
+    let msg = format!("To: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{body}");
+    expr::b64(msg.as_bytes()).replace('+', "-").replace('/', "_").trim_end_matches('=').to_string()
+}
+
 fn app_call(c: &mut Ctx) -> Result<Ports, String> {
     let cred = c.credential("credential")?;
     let (app, op) = (text(&c.raw("app")), text(&c.raw("op")));
@@ -445,6 +402,9 @@ fn app_call(c: &mut Ctx) -> Result<Ports, String> {
             }
         }
         values.insert("secret".into(), json!(secret));
+        if o["mime"] == true {
+            values.insert("raw".into(), json!(mime(&text(values.get("to").unwrap_or(&Value::Null)), &text(values.get("subject").unwrap_or(&Value::Null)), &text(values.get("text").unwrap_or(&Value::Null)))));
+        }
         values.insert("unique".into(), json!(store::new_id("m")));
         // An address typed whole (a webhook, a home server) is used as typed; other values
         // are made safe for an address.
@@ -461,6 +421,9 @@ fn app_call(c: &mut Ctx) -> Result<Ports, String> {
         let mut req = nodes::agent(&url, Duration::from_secs(60))?.request(method, &url).set("User-Agent", "Joy-Flow");
         for (k, v) in a["headers"].as_object().into_iter().flatten() {
             req = req.set(k, &text(v));
+        }
+        for (k, v) in o["headers_from"].as_object().into_iter().flatten() {
+            req = req.set(k, &text(&place(v, &values, false)));
         }
         if o["no_auth"] != true {
             req = nodes::sign(req, &cred);

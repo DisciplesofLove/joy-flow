@@ -11,6 +11,8 @@ use std::time::Duration;
 
 enum How {
     Mcp(String),
+    Docs(Vec<String>),
+    Joy(String),
     Flow(Value),
     Fetch,
     Read,
@@ -75,6 +77,17 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
     for w in lines(&c.raw("workflows")) {
         let wf = store::workflow(&w).or_else(|| store::workflows().into_iter().find(|x| x["name"] == w.as_str())).ok_or_else(|| format!("there is no workflow '{w}' for the agent to use"))?;
         tools.push(Tool { name: format!("run_{}", slug(&w)), about: format!("Runs the workflow '{w}' and gives back its result."), args: "data (object: the input for the workflow)".into(), how: How::Flow(wf) });
+    }
+    let docs = crate::docs::folders_of(&c.raw("docs"));
+    if !docs.is_empty() {
+        for f in &docs {
+            crate::perms::file(c.exec, &crate::docs::place(f).to_string_lossy(), false)?;
+        }
+        tools.push(Tool { name: "search_documents".into(), about: "Searches the person's documents and gives back the passages that best match, with the file each came from.".into(), args: "query (string)".into(), how: How::Docs(docs) });
+    }
+    for t in lines(&c.raw("joycreate")) {
+        crate::perms::joycreate(&c.exec.wf)?;
+        tools.push(Tool { name: format!("joycreate_{}", slug(&t)), about: format!("JoyCreate's own tool '{t}'."), args: "whatever that tool takes, as an object".into(), how: How::Joy(t) });
     }
     if c.flag("web", 0)? {
         tools.push(Tool { name: "read_web_page".into(), about: "Gets a web page and gives back its text.".into(), args: "url (string)".into(), how: How::Fetch });
@@ -152,6 +165,8 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
                             engine::run(engine::Start { workflow: wf.clone(), trigger, mode: "flow".into(), data, depth: c.exec.depth + 1, ..Default::default() }, c.exec.run_id.clone(), c.exec.stop.clone()).1.map(|items| Value::Array(items).to_string())
                         }
                     }
+                    How::Docs(folders) => crate::docs::search(folders, &text(&args["query"]), 5, None).map(|found| found.iter().map(|f| format!("[{}]\n{}", text(&f["name"]), text(&f["text"]))).collect::<Vec<_>>().join("\n\n")).map(|t| if t.is_empty() { "Nothing matched.".to_string() } else { t }),
+                    How::Joy(tool) => nodes::joycreate_tool(tool, &args, &format!("Joy Flow agent: {}", text(&c.exec.wf["name"])), Duration::from_secs(300)).map(|v| if v.is_string() { text(&v) } else { v.to_string() }),
                     How::Fetch => crate::apps::fetch_text(&text(&args["url"]), c.exec),
                     How::List => inside(&folder, "").and_then(|p| std::fs::read_dir(&p).map_err(|e| format!("can't list {}: {e}", p.display()))).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>().join("\n")),
                     How::Read => inside(&folder, &text(&args["name"])).and_then(|p| std::fs::read_to_string(&p).map_err(|e| format!("can't read {}: {e}", p.display()))),

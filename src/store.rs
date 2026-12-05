@@ -22,6 +22,10 @@ pub fn user_home() -> String {
 /// Where JoyCreate keeps its data: ~/.local/share/joycreate-rust, or on Windows
 /// %APPDATA%\joycreate-rust ($JOY_RUST_DATA_DIR says otherwise on both).
 pub fn joycreate_data() -> PathBuf {
+    // The Electron JoyCreate that started this Joy Flow names its own door folder.
+    if let Some(d) = std::env::var_os("JOYFLOW_JOYCREATE_DATA").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
     if let Some(d) = std::env::var_os("JOY_RUST_DATA_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }

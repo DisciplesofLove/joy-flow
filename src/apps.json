@@ -1,0 +1,1400 @@
+[
+ {
+  "app": "Slack",
+  "connection": "API key (Bearer token) with your Slack bot token (xoxb-...)",
+  "ops": [
+   {
+    "op": "Send a message",
+    "method": "POST",
+    "url": "https://slack.com/api/chat.postMessage",
+    "body": {
+     "channel": "{channel}",
+     "text": "{text}"
+    },
+    "fields": {
+     "channel": "#general",
+     "text": "{{ $json.message }}"
+    },
+    "ok": "ok"
+   }
+  ]
+ },
+ {
+  "app": "Discord",
+  "connection": "none: the webhook address is the key",
+  "ops": [
+   {
+    "op": "Send a message (webhook)",
+    "method": "POST",
+    "url": "{webhook_url}",
+    "body": {
+     "content": "{text}"
+    },
+    "fields": {
+     "webhook_url": "https://discord.com/api/webhooks/...",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Microsoft Teams",
+  "connection": "none: the webhook address is the key",
+  "ops": [
+   {
+    "op": "Send a message (incoming webhook)",
+    "method": "POST",
+    "url": "{webhook_url}",
+    "body": {
+     "text": "{text}"
+    },
+    "fields": {
+     "webhook_url": "https://...webhook.office.com/...",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Telegram",
+  "connection": "API key (Bearer token) holding your bot token",
+  "ops": [
+   {
+    "op": "Send a message",
+    "method": "POST",
+    "url": "https://api.telegram.org/bot{secret}/sendMessage",
+    "body": {
+     "chat_id": "{chat_id}",
+     "text": "{text}"
+    },
+    "fields": {
+     "chat_id": "",
+     "text": "{{ $json.message }}"
+    },
+    "ok": "ok",
+    "no_auth": true
+   }
+  ]
+ },
+ {
+  "app": "Matrix",
+  "connection": "API key (Bearer token) with your access token",
+  "ops": [
+   {
+    "op": "Send a message",
+    "method": "PUT",
+    "url": "{homeserver}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{unique}",
+    "body": {
+     "msgtype": "m.text",
+     "body": "{text}"
+    },
+    "fields": {
+     "homeserver": "https://matrix.org",
+     "room_id": "!room:matrix.org",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "WhatsApp (Cloud API)",
+  "connection": "API key (Bearer token) with your access token",
+  "ops": [
+   {
+    "op": "Send a text",
+    "method": "POST",
+    "url": "https://graph.facebook.com/v21.0/{phone_number_id}/messages",
+    "body": {
+     "messaging_product": "whatsapp",
+     "to": "{to}",
+     "type": "text",
+     "text": {
+      "body": "{text}"
+     }
+    },
+    "fields": {
+     "phone_number_id": "",
+     "to": "",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Twilio (SMS)",
+  "connection": "User name and password: account SID and auth token",
+  "ops": [
+   {
+    "op": "Send a text",
+    "method": "POST",
+    "url": "https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json",
+    "form": {
+     "To": "{to}",
+     "From": "{from}",
+     "Body": "{text}"
+    },
+    "fields": {
+     "account_sid": "",
+     "to": "+1...",
+     "from": "+1...",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "ntfy",
+  "connection": "none for public topics",
+  "ops": [
+   {
+    "op": "Publish a notification",
+    "method": "POST",
+    "url": "{server}/{topic}",
+    "text": "{text}",
+    "fields": {
+     "server": "https://ntfy.sh",
+     "topic": "my-topic",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Pushover",
+  "connection": "API key (Bearer token) holding your application token",
+  "ops": [
+   {
+    "op": "Send a notification",
+    "method": "POST",
+    "url": "https://api.pushover.net/1/messages.json",
+    "form": {
+     "token": "{secret}",
+     "user": "{user_key}",
+     "message": "{text}"
+    },
+    "fields": {
+     "user_key": "",
+     "text": "{{ $json.message }}"
+    },
+    "no_auth": true
+   }
+  ]
+ },
+ {
+  "app": "Mastodon",
+  "connection": "API key (Bearer token) with your access token",
+  "ops": [
+   {
+    "op": "Post a status",
+    "method": "POST",
+    "url": "{instance}/api/v1/statuses",
+    "body": {
+     "status": "{text}"
+    },
+    "fields": {
+     "instance": "https://mastodon.social",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "GitHub",
+  "connection": "API key (Bearer token) with a personal access token",
+  "headers": {
+   "Accept": "application/vnd.github+json"
+  },
+  "ops": [
+   {
+    "op": "Create an issue",
+    "method": "POST",
+    "url": "https://api.github.com/repos/{owner}/{repo}/issues",
+    "body": {
+     "title": "{title}",
+     "body": "{body}"
+    },
+    "fields": {
+     "owner": "",
+     "repo": "",
+     "title": "{{ $json.title }}",
+     "body": ""
+    }
+   },
+   {
+    "op": "List open issues",
+    "method": "GET",
+    "url": "https://api.github.com/repos/{owner}/{repo}/issues?state=open&per_page=50",
+    "fields": {
+     "owner": "",
+     "repo": ""
+    },
+    "items": ""
+   },
+   {
+    "op": "Comment on an issue",
+    "method": "POST",
+    "url": "https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments",
+    "body": {
+     "body": "{body}"
+    },
+    "fields": {
+     "owner": "",
+     "repo": "",
+     "number": "{{ $json.number }}",
+     "body": ""
+    }
+   }
+  ]
+ },
+ {
+  "app": "Google Sheets",
+  "connection": "OAuth 2 (token_url https://oauth2.googleapis.com/token, scope https://www.googleapis.com/auth/spreadsheets)",
+  "ops": [
+   {
+    "op": "Add a row",
+    "method": "POST",
+    "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}/values/{range}:append?valueInputOption=USER_ENTERED",
+    "body": {
+     "values": [
+      "{row}"
+     ]
+    },
+    "fields": {
+     "spreadsheet_id": "",
+     "range": "Sheet1!A1",
+     "row": "{{ [$json.name, $json.email] }}"
+    }
+   },
+   {
+    "op": "Read rows",
+    "method": "GET",
+    "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}/values/{range}",
+    "fields": {
+     "spreadsheet_id": "",
+     "range": "Sheet1!A1:D100"
+    },
+    "items": "values"
+   }
+  ]
+ },
+ {
+  "app": "Google Calendar",
+  "connection": "OAuth 2 (token_url https://oauth2.googleapis.com/token, scope https://www.googleapis.com/auth/calendar)",
+  "ops": [
+   {
+    "op": "List coming events",
+    "method": "GET",
+    "url": "https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events?timeMin={from}&singleEvents=true&orderBy=startTime&maxResults={most}",
+    "fields": {
+     "calendar_id": "primary",
+     "from": "{{ $now }}",
+     "most": "10"
+    },
+    "items": "items"
+   },
+   {
+    "op": "Add an event",
+    "method": "POST",
+    "url": "https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events",
+    "body": {
+     "summary": "{title}",
+     "description": "{details}",
+     "start": {
+      "dateTime": "{start}"
+     },
+     "end": {
+      "dateTime": "{end}"
+     }
+    },
+    "fields": {
+     "calendar_id": "primary",
+     "title": "{{ $json.title }}",
+     "details": "",
+     "start": "2026-12-24T10:00:00-05:00",
+     "end": "2026-12-24T11:00:00-05:00"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Notion",
+  "connection": "API key (Bearer token) with your integration secret",
+  "headers": {
+   "Notion-Version": "2022-06-28"
+  },
+  "ops": [
+   {
+    "op": "Add a page to a database",
+    "method": "POST",
+    "url": "https://api.notion.com/v1/pages",
+    "body": {
+     "parent": {
+      "database_id": "{database_id}"
+     },
+     "properties": {
+      "Name": {
+       "title": [
+        {
+         "text": {
+          "content": "{title}"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "fields": {
+     "database_id": "",
+     "title": "{{ $json.title }}"
+    }
+   },
+   {
+    "op": "List a database's pages",
+    "method": "POST",
+    "url": "https://api.notion.com/v1/databases/{database_id}/query",
+    "body": {},
+    "fields": {
+     "database_id": ""
+    },
+    "items": "results"
+   }
+  ]
+ },
+ {
+  "app": "Airtable",
+  "connection": "API key (Bearer token) with a personal access token",
+  "ops": [
+   {
+    "op": "List records",
+    "method": "GET",
+    "url": "https://api.airtable.com/v0/{base_id}/{table}",
+    "fields": {
+     "base_id": "",
+     "table": ""
+    },
+    "items": "records"
+   },
+   {
+    "op": "Add a record",
+    "method": "POST",
+    "url": "https://api.airtable.com/v0/{base_id}/{table}",
+    "body": {
+     "fields": "{fields}"
+    },
+    "fields": {
+     "base_id": "",
+     "table": "",
+     "fields": "{{ $json }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Todoist",
+  "connection": "API key (Bearer token) with your API token",
+  "ops": [
+   {
+    "op": "Add a task",
+    "method": "POST",
+    "url": "https://api.todoist.com/api/v1/tasks",
+    "body": {
+     "content": "{task}",
+     "due_string": "{due}"
+    },
+    "fields": {
+     "task": "{{ $json.task }}",
+     "due": "today"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Trello",
+  "connection": "API key (Bearer token) holding your Trello token; your API key goes in the 'key' field",
+  "ops": [
+   {
+    "op": "Add a card",
+    "method": "POST",
+    "url": "https://api.trello.com/1/cards?idList={list_id}&name={name}&desc={details}&key={key}&token={secret}",
+    "fields": {
+     "list_id": "",
+     "name": "{{ $json.title }}",
+     "details": "",
+     "key": ""
+    },
+    "no_auth": true
+   }
+  ]
+ },
+ {
+  "app": "Home Assistant",
+  "connection": "API key (Bearer token) with a long-lived access token",
+  "ops": [
+   {
+    "op": "Call a service",
+    "method": "POST",
+    "url": "{address}/api/services/{domain}/{service}",
+    "body": {
+     "entity_id": "{entity_id}"
+    },
+    "fields": {
+     "address": "http://homeassistant.local:8123",
+     "domain": "light",
+     "service": "turn_on",
+     "entity_id": "light.living_room"
+    }
+   },
+   {
+    "op": "Read a state",
+    "method": "GET",
+    "url": "{address}/api/states/{entity_id}",
+    "fields": {
+     "address": "http://homeassistant.local:8123",
+     "entity_id": "sensor.temperature"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Stripe",
+  "connection": "API key (Bearer token) with a restricted key",
+  "ops": [
+   {
+    "op": "List recent payments",
+    "method": "GET",
+    "url": "https://api.stripe.com/v1/charges?limit={most}",
+    "fields": {
+     "most": "10"
+    },
+    "items": "data"
+   }
+  ]
+ },
+ {
+  "app": "Gmail",
+  "connection": "OAuth 2: one-click sign-in with Google (Connections > Sign in with one click)",
+  "ops": [
+   {
+    "op": "Send an email",
+    "method": "POST",
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    "mime": true,
+    "body": {
+     "raw": "{raw}"
+    },
+    "fields": {
+     "to": "{{ $json.email }}",
+     "subject": "{{ $json.subject }}",
+     "text": "{{ $json.message }}"
+    }
+   },
+   {
+    "op": "List messages",
+    "method": "GET",
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages?q={search}&maxResults={most}",
+    "fields": {
+     "search": "is:unread",
+     "most": "10"
+    },
+    "items": "messages"
+   },
+   {
+    "op": "Read a message",
+    "method": "GET",
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}?format=full",
+    "fields": {
+     "id": "{{ $json.id }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Google Drive",
+  "connection": "OAuth 2: one-click sign-in with Google (Connections > Sign in with one click)",
+  "ops": [
+   {
+    "op": "List files",
+    "method": "GET",
+    "url": "https://www.googleapis.com/drive/v3/files?q={search}&pageSize={most}&fields=files(id,name,mimeType,modifiedTime,webViewLink)",
+    "fields": {
+     "search": "trashed = false",
+     "most": "20"
+    },
+    "items": "files"
+   },
+   {
+    "op": "Make a folder",
+    "method": "POST",
+    "url": "https://www.googleapis.com/drive/v3/files",
+    "body": {
+     "name": "{name}",
+     "mimeType": "application/vnd.google-apps.folder"
+    },
+    "fields": {
+     "name": "{{ $json.name }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Google Docs",
+  "connection": "OAuth 2: one-click sign-in with Google (Connections > Sign in with one click)",
+  "ops": [
+   {
+    "op": "Make a document",
+    "method": "POST",
+    "url": "https://docs.googleapis.com/v1/documents",
+    "body": {
+     "title": "{title}"
+    },
+    "fields": {
+     "title": "{{ $json.title }}"
+    }
+   },
+   {
+    "op": "Add text at the end",
+    "method": "POST",
+    "url": "https://docs.googleapis.com/v1/documents/{document_id}:batchUpdate",
+    "body": {
+     "requests": [
+      {
+       "insertText": {
+        "endOfSegmentLocation": {},
+        "text": "{text}"
+       }
+      }
+     ]
+    },
+    "fields": {
+     "document_id": "",
+     "text": "{{ $json.text }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Microsoft Outlook",
+  "connection": "OAuth 2: one-click sign-in with Microsoft (Connections > Sign in with one click)",
+  "ops": [
+   {
+    "op": "Send an email",
+    "method": "POST",
+    "url": "https://graph.microsoft.com/v1.0/me/sendMail",
+    "body": {
+     "message": {
+      "subject": "{subject}",
+      "body": {
+       "contentType": "Text",
+       "content": "{text}"
+      },
+      "toRecipients": [
+       {
+        "emailAddress": {
+         "address": "{to}"
+        }
+       }
+      ]
+     }
+    },
+    "fields": {
+     "to": "{{ $json.email }}",
+     "subject": "{{ $json.subject }}",
+     "text": "{{ $json.message }}"
+    }
+   },
+   {
+    "op": "List unread emails",
+    "method": "GET",
+    "url": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$filter=isRead%20eq%20false&$top={most}",
+    "fields": {
+     "most": "10"
+    },
+    "items": "value"
+   },
+   {
+    "op": "Add a calendar event",
+    "method": "POST",
+    "url": "https://graph.microsoft.com/v1.0/me/events",
+    "body": {
+     "subject": "{title}",
+     "start": {
+      "dateTime": "{start}",
+      "timeZone": "{time_zone}"
+     },
+     "end": {
+      "dateTime": "{end}",
+      "timeZone": "{time_zone}"
+     }
+    },
+    "fields": {
+     "title": "{{ $json.title }}",
+     "start": "2026-12-24T10:00:00",
+     "end": "2026-12-24T11:00:00",
+     "time_zone": "Eastern Standard Time"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Microsoft OneDrive",
+  "connection": "OAuth 2: one-click sign-in with Microsoft (Connections > Sign in with one click)",
+  "ops": [
+   {
+    "op": "List files in a folder",
+    "method": "GET",
+    "url": "https://graph.microsoft.com/v1.0/me/drive/root:/{folder}:/children",
+    "fields": {
+     "folder": "Documents"
+    },
+    "items": "value"
+   }
+  ]
+ },
+ {
+  "app": "Microsoft Teams (signed in)",
+  "connection": "OAuth 2: one-click sign-in with Microsoft (Connections > Sign in with one click)",
+  "ops": [
+   {
+    "op": "Post in a channel",
+    "method": "POST",
+    "url": "https://graph.microsoft.com/v1.0/teams/{team_id}/channels/{channel_id}/messages",
+    "body": {
+     "body": {
+      "content": "{text}"
+     }
+    },
+    "fields": {
+     "team_id": "",
+     "channel_id": "",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "X (Twitter)",
+  "connection": "OAuth 2: one-click sign-in with X (posting needs a paid X API plan)",
+  "ops": [
+   {
+    "op": "Post",
+    "method": "POST",
+    "url": "https://api.x.com/2/tweets",
+    "body": {
+     "text": "{text}"
+    },
+    "fields": {
+     "text": "{{ $json.message }}"
+    }
+   },
+   {
+    "op": "Who am I",
+    "method": "GET",
+    "url": "https://api.x.com/2/users/me",
+    "fields": {}
+   }
+  ]
+ },
+ {
+  "app": "LinkedIn",
+  "connection": "API key (Bearer token) with a member access token (w_member_social)",
+  "headers": {
+   "LinkedIn-Version": "202511",
+   "X-Restli-Protocol-Version": "2.0.0"
+  },
+  "ops": [
+   {
+    "op": "Post as yourself",
+    "method": "POST",
+    "url": "https://api.linkedin.com/rest/posts",
+    "body": {
+     "author": "urn:li:person:{person_id}",
+     "commentary": "{text}",
+     "visibility": "PUBLIC",
+     "distribution": {
+      "feedDistribution": "MAIN_FEED",
+      "targetEntities": [],
+      "thirdPartyDistributionChannels": []
+     },
+     "lifecycleState": "PUBLISHED",
+     "isReshareDisabledByAuthor": false
+    },
+    "fields": {
+     "person_id": "",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Facebook Pages",
+  "connection": "API key (Bearer token) with a Page access token",
+  "ops": [
+   {
+    "op": "Post to a Page",
+    "method": "POST",
+    "url": "https://graph.facebook.com/v21.0/{page_id}/feed",
+    "body": {
+     "message": "{text}"
+    },
+    "fields": {
+     "page_id": "",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Telnyx",
+  "connection": "API key (Bearer token) with your Telnyx API key",
+  "ops": [
+   {
+    "op": "Send a text",
+    "method": "POST",
+    "url": "https://api.telnyx.com/v2/messages",
+    "body": {
+     "from": "{from}",
+     "to": "{to}",
+     "text": "{text}"
+    },
+    "fields": {
+     "from": "+1...",
+     "to": "{{ $json.phone }}",
+     "text": "{{ $json.message }}"
+    }
+   },
+   {
+    "op": "List my numbers",
+    "method": "GET",
+    "url": "https://api.telnyx.com/v2/phone_numbers?page[size]=50",
+    "fields": {},
+    "items": "data"
+   }
+  ]
+ },
+ {
+  "app": "Mailchimp",
+  "connection": "User name and password: any user name, your API key as the password",
+  "ops": [
+   {
+    "op": "Add a subscriber",
+    "method": "POST",
+    "url": "https://{data_center}.api.mailchimp.com/3.0/lists/{list_id}/members",
+    "body": {
+     "email_address": "{email}",
+     "status": "{status}"
+    },
+    "fields": {
+     "data_center": "us1",
+     "list_id": "",
+     "email": "{{ $json.email }}",
+     "status": "subscribed"
+    }
+   }
+  ]
+ },
+ {
+  "app": "SendGrid",
+  "connection": "API key (Bearer token) with a SendGrid API key",
+  "ops": [
+   {
+    "op": "Send an email",
+    "method": "POST",
+    "url": "https://api.sendgrid.com/v3/mail/send",
+    "body": {
+     "personalizations": [
+      {
+       "to": [
+        {
+         "email": "{to}"
+        }
+       ]
+      }
+     ],
+     "from": {
+      "email": "{from}"
+     },
+     "subject": "{subject}",
+     "content": [
+      {
+       "type": "text/plain",
+       "value": "{text}"
+      }
+     ]
+    },
+    "fields": {
+     "to": "{{ $json.email }}",
+     "from": "you@example.com",
+     "subject": "{{ $json.subject }}",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Mailgun",
+  "connection": "User name and password: user name api, your API key as the password",
+  "ops": [
+   {
+    "op": "Send an email",
+    "method": "POST",
+    "url": "https://api.mailgun.net/v3/{domain}/messages",
+    "form": {
+     "from": "{from}",
+     "to": "{to}",
+     "subject": "{subject}",
+     "text": "{text}"
+    },
+    "fields": {
+     "domain": "mg.example.com",
+     "from": "you@mg.example.com",
+     "to": "{{ $json.email }}",
+     "subject": "{{ $json.subject }}",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Brevo",
+  "connection": "Custom header: name api-key, value your Brevo API key",
+  "ops": [
+   {
+    "op": "Send an email",
+    "method": "POST",
+    "url": "https://api.brevo.com/v3/smtp/email",
+    "body": {
+     "sender": {
+      "email": "{from}"
+     },
+     "to": [
+      {
+       "email": "{to}"
+      }
+     ],
+     "subject": "{subject}",
+     "textContent": "{text}"
+    },
+    "fields": {
+     "from": "you@example.com",
+     "to": "{{ $json.email }}",
+     "subject": "{{ $json.subject }}",
+     "text": "{{ $json.message }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "HubSpot",
+  "connection": "API key (Bearer token) with a private app token",
+  "ops": [
+   {
+    "op": "Add a contact",
+    "method": "POST",
+    "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+    "body": {
+     "properties": {
+      "email": "{email}",
+      "firstname": "{first_name}",
+      "lastname": "{last_name}"
+     }
+    },
+    "fields": {
+     "email": "{{ $json.email }}",
+     "first_name": "{{ $json.first_name }}",
+     "last_name": "{{ $json.last_name }}"
+    }
+   },
+   {
+    "op": "List contacts",
+    "method": "GET",
+    "url": "https://api.hubapi.com/crm/v3/objects/contacts?limit={most}",
+    "fields": {
+     "most": "20"
+    },
+    "items": "results"
+   }
+  ]
+ },
+ {
+  "app": "Pipedrive",
+  "connection": "Key in the address: name api_token, value your API token",
+  "ops": [
+   {
+    "op": "Add a person",
+    "method": "POST",
+    "url": "https://api.pipedrive.com/v1/persons",
+    "body": {
+     "name": "{name}",
+     "email": [
+      "{email}"
+     ]
+    },
+    "fields": {
+     "name": "{{ $json.name }}",
+     "email": "{{ $json.email }}"
+    }
+   },
+   {
+    "op": "Add a deal",
+    "method": "POST",
+    "url": "https://api.pipedrive.com/v1/deals",
+    "body": {
+     "title": "{title}",
+     "value": "{value}"
+    },
+    "fields": {
+     "title": "{{ $json.title }}",
+     "value": 0
+    }
+   }
+  ]
+ },
+ {
+  "app": "Salesforce",
+  "connection": "OAuth 2 (token_url https://login.salesforce.com/services/oauth2/token) with base_url = your instance address",
+  "ops": [
+   {
+    "op": "Add a lead",
+    "method": "POST",
+    "url": "{instance}/services/data/v62.0/sobjects/Lead",
+    "body": {
+     "LastName": "{last_name}",
+     "Company": "{company}",
+     "Email": "{email}"
+    },
+    "fields": {
+     "instance": "https://yourcompany.my.salesforce.com",
+     "last_name": "{{ $json.last_name }}",
+     "company": "{{ $json.company }}",
+     "email": "{{ $json.email }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Zendesk",
+  "connection": "User name and password: you@example.com/token as the user name, your API token as the password",
+  "ops": [
+   {
+    "op": "Open a ticket",
+    "method": "POST",
+    "url": "https://{subdomain}.zendesk.com/api/v2/tickets.json",
+    "body": {
+     "ticket": {
+      "subject": "{subject}",
+      "comment": {
+       "body": "{text}"
+      }
+     }
+    },
+    "fields": {
+     "subdomain": "",
+     "subject": "{{ $json.subject }}",
+     "text": "{{ $json.message }}"
+    }
+   },
+   {
+    "op": "List open tickets",
+    "method": "GET",
+    "url": "https://{subdomain}.zendesk.com/api/v2/search.json?query=type:ticket%20status:open",
+    "fields": {
+     "subdomain": ""
+    },
+    "items": "results"
+   }
+  ]
+ },
+ {
+  "app": "Intercom",
+  "connection": "API key (Bearer token) with an access token",
+  "headers": {
+   "Intercom-Version": "2.11"
+  },
+  "ops": [
+   {
+    "op": "Add a contact",
+    "method": "POST",
+    "url": "https://api.intercom.io/contacts",
+    "body": {
+     "role": "user",
+     "email": "{email}",
+     "name": "{name}"
+    },
+    "fields": {
+     "email": "{{ $json.email }}",
+     "name": "{{ $json.name }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Jira",
+  "connection": "User name and password: your Atlassian email, an API token as the password",
+  "ops": [
+   {
+    "op": "Make an issue",
+    "method": "POST",
+    "url": "https://{site}.atlassian.net/rest/api/2/issue",
+    "body": {
+     "fields": {
+      "project": {
+       "key": "{project}"
+      },
+      "summary": "{summary}",
+      "description": "{details}",
+      "issuetype": {
+       "name": "{type}"
+      }
+     }
+    },
+    "fields": {
+     "site": "",
+     "project": "PROJ",
+     "summary": "{{ $json.title }}",
+     "details": "",
+     "type": "Task"
+    }
+   },
+   {
+    "op": "Find issues (JQL)",
+    "method": "GET",
+    "url": "https://{site}.atlassian.net/rest/api/3/search/jql?jql={jql}&maxResults={most}&fields=summary,status,assignee",
+    "fields": {
+     "site": "",
+     "jql": "assignee = currentUser() AND statusCategory != Done",
+     "most": "20"
+    },
+    "items": "issues"
+   }
+  ]
+ },
+ {
+  "app": "Asana",
+  "connection": "API key (Bearer token) with a personal access token",
+  "ops": [
+   {
+    "op": "Add a task",
+    "method": "POST",
+    "url": "https://app.asana.com/api/1.0/tasks",
+    "body": {
+     "data": {
+      "name": "{name}",
+      "notes": "{notes}",
+      "projects": [
+       "{project_id}"
+      ]
+     }
+    },
+    "fields": {
+     "name": "{{ $json.title }}",
+     "notes": "",
+     "project_id": ""
+    }
+   }
+  ]
+ },
+ {
+  "app": "ClickUp",
+  "connection": "Custom header: name Authorization, value your personal token (pk_...)",
+  "ops": [
+   {
+    "op": "Add a task",
+    "method": "POST",
+    "url": "https://api.clickup.com/api/v2/list/{list_id}/task",
+    "body": {
+     "name": "{name}",
+     "description": "{details}"
+    },
+    "fields": {
+     "list_id": "",
+     "name": "{{ $json.title }}",
+     "details": ""
+    }
+   }
+  ]
+ },
+ {
+  "app": "Linear",
+  "connection": "Custom header: name Authorization, value your personal API key (lin_api_...)",
+  "ops": [
+   {
+    "op": "Make an issue",
+    "method": "POST",
+    "url": "https://api.linear.app/graphql",
+    "body": {
+     "query": "mutation($i: IssueCreateInput!) { issueCreate(input: $i) { success issue { id identifier url } } }",
+     "variables": {
+      "i": {
+       "teamId": "{team_id}",
+       "title": "{title}",
+       "description": "{details}"
+      }
+     }
+    },
+    "fields": {
+     "team_id": "",
+     "title": "{{ $json.title }}",
+     "details": ""
+    }
+   }
+  ]
+ },
+ {
+  "app": "monday.com",
+  "connection": "Custom header: name Authorization, value your API token",
+  "ops": [
+   {
+    "op": "Add an item",
+    "method": "POST",
+    "url": "https://api.monday.com/v2",
+    "body": {
+     "query": "mutation($b: ID!, $n: String!) { create_item(board_id: $b, item_name: $n) { id } }",
+     "variables": {
+      "b": "{board_id}",
+      "n": "{name}"
+     }
+    },
+    "fields": {
+     "board_id": "",
+     "name": "{{ $json.title }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "GitLab",
+  "connection": "API key (Bearer token) with a personal access token",
+  "ops": [
+   {
+    "op": "Make an issue",
+    "method": "POST",
+    "url": "{server}/api/v4/projects/{project}/issues",
+    "body": {
+     "title": "{title}",
+     "description": "{details}"
+    },
+    "fields": {
+     "server": "https://gitlab.com",
+     "project": "group%2Fproject",
+     "title": "{{ $json.title }}",
+     "details": ""
+    }
+   },
+   {
+    "op": "List open issues",
+    "method": "GET",
+    "url": "{server}/api/v4/projects/{project}/issues?state=opened&per_page=50",
+    "fields": {
+     "server": "https://gitlab.com",
+     "project": "group%2Fproject"
+    },
+    "items": ""
+   }
+  ]
+ },
+ {
+  "app": "Shopify",
+  "connection": "Custom header: name X-Shopify-Access-Token, value your Admin API token",
+  "ops": [
+   {
+    "op": "List recent orders",
+    "method": "GET",
+    "url": "https://{shop}.myshopify.com/admin/api/2025-10/orders.json?status=any&limit={most}",
+    "fields": {
+     "shop": "",
+     "most": "20"
+    },
+    "items": "orders"
+   },
+   {
+    "op": "List products",
+    "method": "GET",
+    "url": "https://{shop}.myshopify.com/admin/api/2025-10/products.json?limit={most}",
+    "fields": {
+     "shop": "",
+     "most": "50"
+    },
+    "items": "products"
+   }
+  ]
+ },
+ {
+  "app": "WooCommerce",
+  "connection": "User name and password: consumer key and consumer secret",
+  "ops": [
+   {
+    "op": "List recent orders",
+    "method": "GET",
+    "url": "{site}/wp-json/wc/v3/orders?per_page={most}",
+    "fields": {
+     "site": "https://shop.example.com",
+     "most": "20"
+    },
+    "items": ""
+   }
+  ]
+ },
+ {
+  "app": "WordPress",
+  "connection": "User name and password: your user name and an application password",
+  "ops": [
+   {
+    "op": "Write a post (draft)",
+    "method": "POST",
+    "url": "{site}/wp-json/wp/v2/posts",
+    "body": {
+     "title": "{title}",
+     "content": "{content}",
+     "status": "draft"
+    },
+    "fields": {
+     "site": "https://example.com",
+     "title": "{{ $json.title }}",
+     "content": "{{ $json.text }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Dropbox",
+  "connection": "API key (Bearer token) with an access token",
+  "ops": [
+   {
+    "op": "List a folder",
+    "method": "POST",
+    "url": "https://api.dropboxapi.com/2/files/list_folder",
+    "body": {
+     "path": "{folder}"
+    },
+    "fields": {
+     "folder": ""
+    },
+    "items": "entries"
+   }
+  ]
+ },
+ {
+  "app": "Zoom",
+  "connection": "OAuth 2 (Server-to-Server app: token_url https://zoom.us/oauth/token?grant_type=account_credentials&account_id=YOUR_ID)",
+  "ops": [
+   {
+    "op": "Make a meeting",
+    "method": "POST",
+    "url": "https://api.zoom.us/v2/users/me/meetings",
+    "body": {
+     "topic": "{topic}",
+     "type": 2,
+     "start_time": "{start}",
+     "duration": "{minutes}"
+    },
+    "fields": {
+     "topic": "{{ $json.title }}",
+     "start": "2026-12-24T15:00:00Z",
+     "minutes": 30
+    }
+   }
+  ]
+ },
+ {
+  "app": "Typeform",
+  "connection": "API key (Bearer token) with a personal token",
+  "ops": [
+   {
+    "op": "List responses",
+    "method": "GET",
+    "url": "https://api.typeform.com/forms/{form_id}/responses?page_size={most}",
+    "fields": {
+     "form_id": "",
+     "most": "25"
+    },
+    "items": "items"
+   }
+  ]
+ },
+ {
+  "app": "Supabase",
+  "connection": "API key (Bearer token) with your service key; it also goes in the 'key' field",
+  "ops": [
+   {
+    "op": "Add a row",
+    "method": "POST",
+    "url": "{project_url}/rest/v1/{table}",
+    "headers_from": {
+     "apikey": "{key}",
+     "Prefer": "return=representation"
+    },
+    "body": "{row}",
+    "fields": {
+     "project_url": "https://xyz.supabase.co",
+     "table": "",
+     "key": "",
+     "row": "{{ $json }}"
+    }
+   },
+   {
+    "op": "Read rows",
+    "method": "GET",
+    "url": "{project_url}/rest/v1/{table}?select=*&limit={most}",
+    "headers_from": {
+     "apikey": "{key}"
+    },
+    "fields": {
+     "project_url": "https://xyz.supabase.co",
+     "table": "",
+     "key": "",
+     "most": "50"
+    },
+    "items": ""
+   }
+  ]
+ },
+ {
+  "app": "Bitly",
+  "connection": "API key (Bearer token) with an access token",
+  "ops": [
+   {
+    "op": "Shorten a link",
+    "method": "POST",
+    "url": "https://api-ssl.bitly.com/v4/shorten",
+    "body": {
+     "long_url": "{url}"
+    },
+    "fields": {
+     "url": "{{ $json.url }}"
+    }
+   }
+  ]
+ },
+ {
+  "app": "Calendly",
+  "connection": "API key (Bearer token) with a personal access token",
+  "ops": [
+   {
+    "op": "List coming meetings",
+    "method": "GET",
+    "url": "https://api.calendly.com/scheduled_events?user={user_uri}&status=active&min_start_time={from}&count={most}",
+    "fields": {
+     "user_uri": "https://api.calendly.com/users/...",
+     "from": "{{ $now }}",
+     "most": "20"
+    },
+    "items": "collection"
+   }
+  ]
+ },
+ {
+  "app": "Weather (Open-Meteo)",
+  "connection": "none",
+  "ops": [
+   {
+    "op": "Forecast for a place",
+    "method": "GET",
+    "url": "https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m,wind_speed_10m,precipitation&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto",
+    "fields": {
+     "latitude": "40.71",
+     "longitude": "-74.01"
+    }
+   }
+  ]
+ }
+]

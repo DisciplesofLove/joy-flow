@@ -133,6 +133,11 @@ pub fn needs(wf: &Value) -> Value {
                 add(&mut folders, if s("to").contains("{{") { dir(s("to")) } else { s("to") });
             }
             "sys.command" => add(&mut programs, s("program")),
+            "ai.docs" | "ai.agent" => {
+                for f in crate::docs::folders_of(&p[if t == "ai.docs" { "folders" } else { "docs" }]) {
+                    add(&mut folders, crate::docs::place(&f).to_string_lossy().to_string());
+                }
+            }
             "http.request" | "web.read" | "rss.read" | "trigger.rss" | "browser.page" => add(&mut hosts, host_of(&s("url"))),
             _ => {}
         }
@@ -151,6 +156,6 @@ pub fn needs(wf: &Value) -> Value {
         }
         ai |= t.starts_with("ai.");
     }
-    let joycreate = wf["nodes"].as_array().into_iter().flatten().any(|n| n["type"] == "joy.tool" || n["params"].to_string().contains("$secret"));
+    let joycreate = wf["nodes"].as_array().into_iter().flatten().any(|n| n["type"] == "joy.tool" || (n["type"] == "ai.agent" && !crate::docs::folders_of(&n["params"]["joycreate"]).is_empty()) || n["params"].to_string().contains("$secret"));
     serde_json::json!({"on": true, "folders": folders, "programs": programs, "hosts": hosts, "ai": ai, "joycreate": joycreate})
 }

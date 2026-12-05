@@ -133,6 +133,17 @@ expressions are rewritten to Joy Flow's, and it arrives switched off with
 `from: {app: "JoyCreate", id, was_on}`. `joyflow import --joycreate` brings in the whole
 folder once, with what each flow's Remove duplicates and feed steps had already seen.
 
+## What 0.6.0 added
+
+- **Chat memory**: "Ask the local AI" keeps each talk under a name (`memory`, e.g. `{{ $json.chat_id }}`), so a chat bot remembers what was said before.
+- **Search documents** (`ai.docs`): finds the passages of your files that best answer a question, by words (BM25) and, with an embedding model such as Ollama's `nomic-embed-text`, by meaning. `@offline-docs` searches JoyCreate's Offline Docs. It can have the AI answer from what it found. The index lives in `doc-index/` and only changed files are read again.
+- **AI agent** can search documents and use JoyCreate's tools by name, besides MCP servers, workflows, web pages and a folder.
+- **Model picker**: model boxes list the models the AI address offers.
+- **One-click sign-in** for Google, Microsoft, Slack, GitHub and X; Telnyx by API key.
+- **54 ready-made apps** (34 new: Gmail, Google Drive and Docs, Outlook, OneDrive, Teams, X, LinkedIn, Facebook Pages, Telnyx, Mailchimp, SendGrid, Mailgun, Brevo, HubSpot, Pipedrive, Salesforce, Zendesk, Intercom, Jira, Asana, ClickUp, Linear, monday.com, GitLab, Shopify, WooCommerce, WordPress, Dropbox, Zoom, Typeform, Supabase, Bitly, Calendly). The list is `src/apps.json`.
+- **Editor**: Shift+click or Shift+drag selects several steps; Ctrl+A takes all; copy, paste, move and delete work on the whole group.
+- `JOYFLOW_JOYCREATE_DATA` names the folder holding JoyCreate's tool and A.T.O.M doors (the Electron JoyCreate sets it).
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -179,12 +190,15 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `GET /api/plugins`, `POST /api/plugins`, `DELETE /api/plugins/NAME` | WebAssembly plug-in steps. |
 | `GET /api/share`, `PUT /api/share` | Sharing with other computers. |
 | `POST /api/mcp/tools`, `POST /api/try` | Used by the editor: a tool server's tools; try an expression. |
+| `GET /api/models?credential=NAME&url=ADDRESS` | The models an AI address offers (its `/v1/models`, else Ollama's `/api/tags`), for the model boxes. |
+| `GET /api/oauth`, `POST /api/oauth/start`, `GET /api/oauth/status/STATE` | One-click sign-in (OAuth 2 with PKCE) for Google, Microsoft, Slack, GitHub and X: the services, whether their app is saved, and the callback address. `start` takes `{"provider", "client_id", "client_secret", "name", "scope"}` and gives the service's page to open. |
 
 Not under `/api/`, and without the header:
 
 | Address | What it does |
 |---|---|
 | `ANY /webhook/PATH`, `/hook/PATH` | Starts the switched-on workflow whose "When a web address is called" step has that path. The call's body, query and headers arrive as the item. Answers when the run finishes (or at once, if the step says so) with what "Answer / Return" set. A step may ask for a secret, sent as `X-Joy-Secret`, `X-Joy-Token`, `?secret=`, `?token=` or `Authorization: Bearer`. |
+| `GET /oauth/callback` | Where a service sends the browser back after a one-click sign-in. Joy Flow swaps the code for tokens and saves the connection (a refreshing OAuth 2 one, or an API key when the token never runs out). |
 | `ANY /webhook-test/PATH` | The same for a workflow that is not switched on, for trying it out. |
 | `GET /form/PATH`, `POST /form/PATH` | The web form of "When a form is filled in". |
 | `/api/peer/hello`, `/run`, `/step` | Only when sharing is on (`joyflow share on`): another computer's "Run on another computer" step, with `Authorization: Bearer` and the sharing password. With sharing on Joy Flow listens on the network, but outsiders get these three addresses and nothing else. |

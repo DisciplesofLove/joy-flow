@@ -166,8 +166,17 @@ fn oauth_token(name: &str, d: &Value) -> Result<String, String> {
     if !s("scope").is_empty() {
         form.push(("scope", s("scope")));
     }
+    // Some services (X) want the app's id and secret as Basic auth, not in the form.
+    let basic = s("auth_style") == "basic";
+    if basic {
+        form.retain(|(k, _)| *k != "client_secret");
+    }
     let body = form.iter().map(|(k, v)| format!("{k}={}", crate::expr::url_encode(v))).collect::<Vec<_>>().join("&");
-    let resp = crate::nodes::agent(&url, std::time::Duration::from_secs(30))?.post(&url).set("Content-Type", "application/x-www-form-urlencoded").set("Accept", "application/json").send_string(&body);
+    let mut req = crate::nodes::agent(&url, std::time::Duration::from_secs(30))?.post(&url).set("Content-Type", "application/x-www-form-urlencoded").set("Accept", "application/json");
+    if basic {
+        req = req.set("Authorization", &format!("Basic {}", b64(format!("{}:{}", s("client_id"), s("client_secret")).as_bytes())));
+    }
+    let resp = req.send_string(&body);
     let text = match resp {
         Ok(r) => r.into_string().map_err(|e| e.to_string())?,
         Err(ureq::Error::Status(code, r)) => return Err(format!("'{name}' could not sign in ({code}): {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>())),
@@ -184,6 +193,11 @@ fn oauth_token(name: &str, d: &Value) -> Result<String, String> {
         let _ = save(name, "oauth2", &d2);
     }
     Ok(token)
+}
+
+/// Keeps a fresh access token in hand (just signed in), so the first run doesn't refresh.
+pub fn keep_token(name: &str, token: &str, life_secs: i64) {
+    tokens().lock().unwrap().insert(name.to_string(), (token.to_string(), crate::clock::now_ms() + life_secs * 1000));
 }
 
 /// Works out what a saved connection adds to a request (signing in first if it must).
