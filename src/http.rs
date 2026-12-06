@@ -523,7 +523,7 @@ fn api(req: &Req) -> Api {
 
 fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let rest = rest.trim_matches('/');
-    let found = store::workflows().into_iter().filter(|w| test || w["active"] == true).find_map(|w| {
+    let found = (if test { store::workflows() } else { crate::limits::live_workflows() }).into_iter().find_map(|w| {
         let node = w["nodes"].as_array()?.iter().find(|n| {
             let p = &n["params"];
             let method = p["method"].as_str().unwrap_or("any");
@@ -636,7 +636,7 @@ pub fn form_fields(spec: &str) -> Vec<(String, String, String, bool, Vec<String>
 /// A workflow's own form: GET shows it, POST starts a run with the answers.
 fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let rest = rest.trim_matches('/');
-    let found = store::workflows().into_iter().filter(|w| test || w["active"] == true).find_map(|w| {
+    let found = (if test { store::workflows() } else { crate::limits::live_workflows() }).into_iter().find_map(|w| {
         let node = w["nodes"].as_array()?.iter().find(|n| n["type"] == "trigger.form" && n["disabled"] != true && n["params"]["path"].as_str().unwrap_or("my-form").trim_matches('/') == rest)?;
         Some((w.clone(), node.clone()))
     });

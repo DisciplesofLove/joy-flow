@@ -617,7 +617,8 @@ fn on_failure(run: &Value) {
             spawn(Start { workflow: h, trigger: None, mode: "error".into(), data: vec![data], respond: None, depth: 0, resume: None });
         }
     }
-    for w in store::workflows() {
+    // Switched-on "when a workflow fails" listeners, held to a host's limits like the others.
+    for w in crate::limits::live_workflows() {
         if w["id"] == told.as_str() {
             continue;
         }

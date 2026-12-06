@@ -217,7 +217,7 @@ pub fn run_forever() -> ! {
     loop {
         tend_parked(clock::now_ms());
         if CHANGED.swap(false, Ordering::Relaxed) || loaded.elapsed() > Duration::from_secs(15) {
-            workflows = store::workflows().into_iter().filter(|w| w["active"] == true).collect();
+            workflows = crate::limits::live_workflows();
             loaded = Instant::now();
         }
         let now = clock::now_ms();
