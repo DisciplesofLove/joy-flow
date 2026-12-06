@@ -30,7 +30,9 @@ Settings from the environment: `JOYFLOW_PORT` (default 5670), `JOYFLOW_HOME` (de
 `~/.joy/flows`), `JOYFLOW_RUNS` (runs at once, default one per processor),
 `JOYFLOW_BROWSER` (the Chromium to drive), `JOYFLOW_UTC_OFFSET`, `JOYFLOW_ALLOW_HOST`
 (extra names the editor answers to, see the API rules), `JOYFLOW_BIND` (the address to
-listen on, default `127.0.0.1`).
+listen on, default `127.0.0.1`). A host can set limits (none by default):
+`JOYFLOW_MAX_WORKFLOWS` (most saved), `JOYFLOW_MAX_ACTIVE` (most switched on) and
+`JOYFLOW_TRIGGERS_OFF` (start steps, comma-separated, a switched-on workflow may not use).
 
 Built programs for Linux (static musl), Windows and macOS are attached to each tagged
 release (`v0.4.1` and on) with a `SHA256SUMS.txt`; `.github/workflows/release.yml` builds
