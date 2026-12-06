@@ -7,8 +7,12 @@
 //!   `trigger.watch,trigger.email`) a switched-on workflow may not use.
 //!   They still run by hand.
 //!
-//! Saving is refused past a limit. Workflows switched on before a limit came
-//! in are held to it too: only the allowed ones listen (see [`live`]).
+//! Saving is refused past a limit, and switching on past one. A workflow
+//! already on can always be saved and switched off. Workflows switched on
+//! before a limit came in are held to it too: only the allowed ones listen
+//! (see [`Limits::live`]). The check and the write are one step within a
+//! process; separate `joyflow` commands on the same folder are not locked
+//! against each other.
 use serde_json::Value;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -23,6 +27,11 @@ fn number(name: &str) -> Option<usize> {
 }
 
 impl Limits {
+    /// No limit is set (the default), so nothing needs checking.
+    pub fn is_none(&self) -> bool {
+        self.max_workflows.is_none() && self.max_active.is_none() && self.triggers_off.is_empty()
+    }
+
     pub fn from_env() -> Limits {
         let triggers_off = std::env::var("JOYFLOW_TRIGGERS_OFF").unwrap_or_default().split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
         Limits { max_workflows: number("JOYFLOW_MAX_WORKFLOWS"), max_active: number("JOYFLOW_MAX_ACTIVE"), triggers_off }
@@ -44,7 +53,10 @@ impl Limits {
                 return Err(format!("This plan keeps up to {max} workflows. Delete one to save another."));
             }
         }
-        if w["active"] == true {
+        // Only switching on is checked: one already on can always be saved
+        // (and switched off), and [`Limits::live`] holds it to the limits.
+        let was_on = all.iter().any(|o| !id.is_empty() && o["id"].as_str() == Some(id) && o["active"] == true);
+        if w["active"] == true && !was_on {
             if let Some(t) = self.blocked_trigger(w) {
                 let label = crate::nodes::kind(t).map(|k| k.label.to_string()).unwrap_or_else(|| t.to_string());
                 return Err(format!("On this plan a workflow that starts \"{label}\" can't be switched on. You can still run it by hand."));
@@ -107,8 +119,12 @@ mod tests {
         assert!(l.check(&all, &w("w2", true, "trigger.manual")).is_ok());
         let two_on = vec![w("w1", true, "trigger.webhook"), w("w2", true, "trigger.manual"), w("w3", false, "trigger.schedule")];
         assert!(l.check(&two_on, &w("w3", true, "trigger.schedule")).unwrap_err().contains("up to 2"));
-        // Saving one that is already on again doesn't count it twice.
+        // Saving one that is already on again is fine, even past the limits
+        // (so the editor can always save and switch it off).
         assert!(l.check(&two_on, &w("w1", true, "trigger.webhook")).is_ok());
+        let three_on = vec![w("w1", true, "trigger.watch"), w("w2", true, "trigger.manual"), w("w3", true, "trigger.schedule")];
+        assert!(l.check(&three_on, &w("w1", true, "trigger.watch")).is_ok());
+        assert!(l.check(&three_on, &w("w1", false, "trigger.watch")).is_ok());
         // A start step that is off here can't be switched on, but can be saved off.
         assert!(l.check(&all, &w("w2", true, "trigger.watch")).unwrap_err().contains("run it by hand"));
         assert!(l.check(&all, &w("w2", false, "trigger.watch")).is_ok());

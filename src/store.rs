@@ -149,7 +149,13 @@ pub fn save_workflow(mut w: Value) -> Result<Value, String> {
             }
         }
     }
-    crate::limits::Limits::from_env().check(&workflows(), &w)?;
+    // Checked and written under one lock, so two saves at once can't both take the last place.
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let limits = crate::limits::Limits::from_env();
+    if !limits.is_none() {
+        limits.check(&workflows(), &w)?;
+    }
     w["updated"] = json!(crate::clock::iso(crate::clock::now_ms()));
     if w["created"].is_null() {
         w["created"] = w["updated"].clone();
