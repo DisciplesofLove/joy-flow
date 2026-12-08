@@ -12,6 +12,7 @@
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
 //!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
 //!   joyflow templates [ID]              the ready-made workflows; with an id, saves one
+//!   joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME
 //!   joyflow plugin [add FILE.wasm | remove NAME]          plug-in steps
 //!   joyflow share [on [--steps] | off | new-password]     let other computers run workflows here
 //!   joyflow on|off WORKFLOW             switch a workflow on or off
