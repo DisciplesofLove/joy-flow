@@ -670,8 +670,30 @@ pub fn new_in_app(wf: &Value, node: &Value, key: &str) -> Result<Vec<Value>, Str
             values.insert(name.trim().to_string(), row["value"].clone());
         }
     }
-    // A start step has no item yet, so {{ }} has nothing to read: such details are left out.
-    values.retain(|_, v| !text(v).contains("{{"));
+    // A start step has no item yet: {{ }} can read the clock and the saved variables, and
+    // a detail that reads an item comes out empty.
+    struct Quiet(Value);
+    impl expr::Scope for Quiet {
+        fn var(&self, n: &str) -> Value {
+            match n {
+                "now" => json!(crate::clock::iso(crate::clock::now_ms())),
+                "vars" => self.0.clone(),
+                _ => Value::Null,
+            }
+        }
+        fn node(&self, _: &str) -> Value {
+            Value::Null
+        }
+    }
+    let quiet = Quiet(store::variables());
+    for v in values.values_mut() {
+        if text(v).contains("{{") {
+            *v = expr::fill_value(v, &quiet).unwrap_or(Value::Null);
+            if v.is_null() {
+                *v = json!("");
+            }
+        }
+    }
     let r = send(&a, &o, values, &cred, &|what, program| if program { crate::perms::program_wf(wf, what) } else { crate::perms::net_wf(wf, what) })?;
     if r.refused {
         return Err(format!("{} refused ({}): {}", text(&a["app"]), r.status, r.raw.chars().take(300).collect::<String>()));
