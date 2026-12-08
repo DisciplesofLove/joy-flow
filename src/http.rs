@@ -415,6 +415,12 @@ fn api(req: &Req) -> Api {
                 Err(missing("run"))
             }
         }
+        ("GET", ["apps"]) => Ok((200, crate::apps::list())),
+        ("POST", ["apps"]) => {
+            let a = crate::openapi::add(&body_json(req).map_err(bad)?).map_err(bad)?;
+            Ok((200, a))
+        }
+        ("DELETE", ["apps", name]) => Ok((200, json!({"removed": crate::apps::remove_own(&crate::expr::url_decode(name))}))),
         ("GET", ["oauth"]) => Ok((200, crate::oauth::list())),
         ("POST", ["oauth", "start"]) => Ok((200, crate::oauth::start(&body_json(req).map_err(bad)?).map_err(bad)?)),
         ("GET", ["oauth", "status", state]) => Ok((200, crate::oauth::status(state))),
