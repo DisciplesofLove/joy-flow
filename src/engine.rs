@@ -637,6 +637,63 @@ fn on_failure(run: &Value) {
     }
 }
 
+/// What JoyCreate can say happened, and what each is called.
+pub const EVENTS: &[(&str, &str)] = &[
+    ("mail:new", "a new email arrives"),
+    ("crm:lead", "a new lead is added to the CRM"),
+    ("desk:ticket", "a new help desk ticket comes in"),
+    ("calendar:soon", "a calendar event starts soon"),
+    ("calendar:ended", "a calendar event just ended"),
+    ("sale:made", "a sale or payment comes in"),
+    ("form:sent", "a form is sent on one of your sites"),
+    ("file:shared", "a file is shared with you"),
+    ("file:new", "a new file lands in a watched folder"),
+    ("web:changed", "a watched web page changed"),
+    ("reminder:due", "a reminder is due"),
+];
+
+/// How often one workflow may be started by events in an hour, so a
+/// workflow that causes its own event can't run away.
+pub const EVENT_STARTS_AN_HOUR: usize = 60;
+
+/// JoyCreate says something happened: starts every switched-on workflow
+/// that begins with that event (held to a host's limits like the others),
+/// and gives the ids of the runs.
+pub fn happened(event: &str, summary: &str, details: &Value) -> Vec<String> {
+    static STARTS: OnceLock<Mutex<HashMap<String, Vec<i64>>>> = OnceLock::new();
+    let now = crate::clock::now_ms();
+    let mut data = details.as_object().cloned().unwrap_or_default();
+    data.insert("event".into(), json!(event));
+    data.insert("summary".into(), json!(summary));
+    data.insert("at".into(), json!(crate::clock::iso(now)));
+    let data = Value::Object(data);
+    let hay = data.to_string().to_lowercase();
+    let mut runs = Vec::new();
+    for w in crate::limits::live_workflows() {
+        if w["active"] != true {
+            continue;
+        }
+        for n in w["nodes"].as_array().into_iter().flatten().filter(|n| n["type"] == "trigger.joycreate" && n["disabled"] != true && n["params"]["event"] == event) {
+            let only = n["params"]["only_if"].as_str().unwrap_or("").trim().to_lowercase();
+            if !only.is_empty() && !hay.contains(&only) {
+                continue;
+            }
+            let id = crate::expr::text(&w["id"]);
+            {
+                let mut starts = STARTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+                let mine = starts.entry(id).or_default();
+                mine.retain(|at| now - *at < 3_600_000);
+                if mine.len() >= EVENT_STARTS_AN_HOUR {
+                    continue;
+                }
+                mine.push(now);
+            }
+            runs.push(spawn(Start { workflow: w.clone(), trigger: n["id"].as_str().map(String::from), mode: "event".into(), data: vec![data.clone()], respond: None, depth: 0, resume: None }));
+        }
+    }
+    runs
+}
+
 // ---- runs going on now ----
 
 struct Going {

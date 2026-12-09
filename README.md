@@ -34,6 +34,9 @@ Settings from the environment: `JOYFLOW_PORT` (default 5670), `JOYFLOW_HOME` (de
 listen on, default `127.0.0.1`). A host can set limits (none by default):
 `JOYFLOW_MAX_WORKFLOWS` (most saved), `JOYFLOW_MAX_ACTIVE` (most switched on) and
 `JOYFLOW_TRIGGERS_OFF` (start steps, comma-separated, a switched-on workflow may not use).
+`JOYFLOW_CATCH_UP=1` makes every schedule that was due while Joy Flow was off run once
+at start, as if each had "run once when it is back" ticked (for a host that is switched
+off between jobs and started for them).
 
 Built programs for Linux (static musl), Windows and macOS are attached to each tagged
 release (`v0.4.1` and on) with a `SHA256SUMS.txt`; `.github/workflows/release.yml` builds
@@ -78,7 +81,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 66 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 67 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -161,6 +164,10 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - **Every app action is a step in the step list.** Type an app's name ("slack", "notion") or what you want done ("send email") in "Find a step..." and pick the action. It lands on the canvas with its app, action and details filled in. App starts are there too ("When GitHub has something new").
 - No other workflow program is needed or used. A workflow file saved from n8n still opens: it is turned into a Joy Flow workflow made of these standard steps.
 
+## What 0.8.0 added: starts from JoyCreate
+
+- **When something happens in JoyCreate** (`trigger.joycreate`): a start step for when Joy Flow runs beside JoyCreate. JoyCreate says what happened (`POST /api/events`) and every switched-on workflow that waits for that event starts with its details. The events: `mail:new`, `crm:lead`, `desk:ticket`, `calendar:soon`, `calendar:ended`, `sale:made`, `form:sent`, `file:shared`, `file:new`, `web:changed`, `reminder:due`. "Only if it mentions" narrows a start to entries that have that text. One workflow is started this way at most 60 times an hour.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -183,6 +190,7 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `GET /` | The editor. |
 | `GET /api/status` | Name, version, home folder, runs going, approvals waiting. |
 | `GET /api/node-types` | Every kind of step with its settings, defaults and outputs. |
+| `POST /api/events` | From JoyCreate: `{"event": "crm:lead", "summary": "...", "data": {...}}` starts the switched-on workflows that begin with "When something happens in JoyCreate" for that event. Answers `{"started": n, "runs": [ids]}`. |
 | `GET /api/workflows` | The saved workflows (id, name, active, steps, triggers). |
 | `POST /api/workflows` | Save a new one (plain, signed package or n8n export). Gets its own id, starts switched off. `?import` holds it to what its steps need. |
 | `GET /api/workflows/ID` | One workflow. |

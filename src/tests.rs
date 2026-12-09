@@ -255,6 +255,36 @@ fn workflows_call_workflows_and_failures_start_the_failure_workflow() {
 }
 
 #[test]
+fn joycreate_events_start_the_workflows_that_wait_for_them() {
+    let h = test_home("joyevent");
+    let marker = h.1.join("lead.txt");
+    let mut w = wf(&[("when", "trigger.joycreate", json!({"event": "crm:lead", "only_if": "acme"})), ("note", "file.write", json!({"path": marker.to_string_lossy(), "content": "{{ $json.event }}: {{ $json.name }} ({{ $json.summary }})"}))], &["when>note"]);
+    w["id"] = Value::Null;
+    w["name"] = json!("Leads");
+    let saved = store::save_workflow(w).unwrap();
+    // Not switched on: nothing starts.
+    assert!(engine::happened("crm:lead", "New lead: Bo", &json!({"name": "Bo", "company": "ACME"})).is_empty());
+    let mut on = store::workflow(saved["id"].as_str().unwrap()).unwrap();
+    on["active"] = json!(true);
+    store::save_workflow(on).unwrap();
+    // Another event, or one that doesn't mention what it waits for: nothing.
+    assert!(engine::happened("mail:new", "Mail from ACME", &json!({})).is_empty());
+    assert!(engine::happened("crm:lead", "New lead: Ann", &json!({"name": "Ann", "company": "Bolt"})).is_empty());
+    let runs = engine::happened("crm:lead", "New lead: Bo", &json!({"name": "Bo", "company": "ACME"}));
+    assert_eq!(runs.len(), 1);
+    let t = std::time::Instant::now();
+    while !marker.exists() && t.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "crm:lead: Bo (New lead: Bo)");
+    assert_eq!(store::find_run(&runs[0]).unwrap()["mode"], "event");
+    // The start step is offered with the events JoyCreate has.
+    let catalog = crate::nodes::catalog();
+    let node = catalog.as_array().unwrap().iter().find(|k| k["type"] == "trigger.joycreate").expect("offered");
+    assert!(node["params"][0]["options"].as_array().unwrap().iter().any(|o| o == "desk:ticket"));
+}
+
+#[test]
 fn memory_lasts_between_runs_and_history_is_trimmed() {
     let _h = test_home("memory");
     let mut w = wf(&[("start", "trigger.manual", json!({})), ("count", "data.memory", json!({"how": "add one", "key": "visits", "into": "visits"}))], &["start>count"]);
@@ -615,6 +645,9 @@ fn missed_schedules_forms_and_history() {
     // Off for a quarter of an hour after it ran: nothing missed.
     assert_eq!(crate::sched::missed(&daily, t("2026-12-01T14:45:00Z"), t("2026-12-01T15:00:00Z")), None);
     assert_eq!(crate::sched::missed(&json!({"params": {"mode": "every", "every": 5}}), 0, t("2026-12-01T15:00:00Z")), None);
+    // A host can ask for every schedule to catch up (JOYFLOW_CATCH_UP).
+    assert!(crate::sched::catch_up_from(Some("1")) && crate::sched::catch_up_from(Some(" on ")));
+    assert!(!crate::sched::catch_up_from(None) && !crate::sched::catch_up_from(Some("0")) && !crate::sched::catch_up_from(Some("")));
     std::env::remove_var("JOYFLOW_UTC_OFFSET");
 
     let f = crate::http::form_fields("name: Your name *\nemail: Email (email)\nsize: Size (pick: S, M, L)\nnews: Send me news (yes)\nwhy: Why (really)?");
