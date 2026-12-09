@@ -20,6 +20,7 @@ taken from any of them. Licence: Apache-2.0 (see `LICENSE`).
     joyflow signin set NAME KIND field=value...
     joyflow build 'WORDS'         a workflow from plain words
     joyflow templates [ID]        ready-made workflows; with an id, saves one
+    joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME   apps, and adding your own
     joyflow pack NAME [FILE]      a workflow as a signed package
     joyflow trust | plugin | share   signers this computer knows, plug-in steps, other computers
     joyflow mcp                   Joy Flow as an MCP tool server (stdio)
@@ -77,7 +78,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 64 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 66 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -96,7 +97,7 @@ Data moves as items: a list of JSON objects. A step gets the items of the step b
 gives items on. An output with no items starts nothing.
 
 Kinds of step, by `type` prefix: `trigger.*` (manual, schedule, form, webhook, rss, files,
-watch, email, start, error, flow), `data.*` (with `data.date`, and `data.dedupe` whose
+watch, email, app, start, error, flow), `data.*` (with `data.date`, and `data.dedupe` whose
 `remember` keeps what it has seen from run to run), `logic.*`, `code.js`, `flow.*`,
 `http.request`, `html.extract` (parts of a page by CSS selector:
 `{field, selectors: {title: "h1", links: {css: "a", attr: "href", all: true}}, text_only}`),
@@ -128,7 +129,7 @@ value is blanked out of the run history. With an allow-list on, the workflow nee
 
 `POST /api/workflows` and `joyflow import` also take a signed package (made by
 `joyflow pack`; a changed package is refused and the signer is shown) and a file exported
-from n8n (about 40 node types are translated; what has no match becomes a pass-through step
+from n8n (about 150 node types are translated; what has no match becomes a pass-through step
 with a note saying what it was), and a flow saved by JoyCreate
 (`{name, steps, links}`): all its kinds of step are translated, its `{{ json.x | trim }}`
 expressions are rewritten to Joy Flow's, and it arrives switched off with
@@ -145,6 +146,20 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - **54 ready-made apps** (34 new: Gmail, Google Drive and Docs, Outlook, OneDrive, Teams, X, LinkedIn, Facebook Pages, Telnyx, Mailchimp, SendGrid, Mailgun, Brevo, HubSpot, Pipedrive, Salesforce, Zendesk, Intercom, Jira, Asana, ClickUp, Linear, monday.com, GitLab, Shopify, WooCommerce, WordPress, Dropbox, Zoom, Typeform, Supabase, Bitly, Calendly). The list is `src/apps.json`.
 - **Editor**: Shift+click or Shift+drag selects several steps; Ctrl+A takes all; copy, paste, move and delete work on the whole group.
 - `JOYFLOW_JOYCREATE_DATA` names the folder holding JoyCreate's tool and A.T.O.M doors (the Electron JoyCreate sets it).
+
+## What 0.7.0 added: any app
+
+- **An app from an API description.** Most services publish a description of their API (OpenAPI 3 or Swagger 2, JSON or YAML). Give Joy Flow its address, or paste it, and the service becomes an app like the ready-made ones: one action per operation, with its details, and the lists marked so they can start a workflow. In the editor: Apps, Add an app. On the command line: `joyflow app add ADDRESS-OR-FILE [NAME]`. Up to 400 actions per app; the app is a file under `apps/` in Joy Flow's home.
+- **An app from a tool server (MCP).** A saved tool server connection becomes an app with one action per tool, its settings as the details: `joyflow app mcp CONNECTION [NAME]`, or the Apps window.
+- **When an app has something new** (`trigger.app`): a start step that looks at one of an app's lists every few minutes (new issues, rows, orders, messages, answers...) and starts once for each entry it has not seen before. The first look only notes what is there. `id` names the field that tells entries apart. It is held to the workflow's "what it may touch" list like any step.
+- **185 ready-made apps** (131 new), among them Mattermost, Google Chat, Webex, Pinterest, Instagram, YouTube, Postmark, Resend, Kit, ActiveCampaign, Klaviyo, MailerLite, Freshdesk, Front, Confluence, Bitbucket, Smartsheet, Coda, Sentry, PagerDuty, Datadog, Vercel, Netlify, Cloudflare, Baserow, NocoDB, Directus, Google Tasks, Contacts, Forms and Analytics, Microsoft To Do, Calendar, Excel and SharePoint, Square, Paddle, QuickBooks Online, Xero, Cal.com, Eventbrite, Jotform, Toggl Track, Clockify, Perplexity, Tavily, Brave Search, Firecrawl, DeepL and Hacker News. They are written from the services' public API pages and have not all been tried with a real account.
+- **n8n import knows about 100 more steps**: n8n's app steps (Gmail, Google Sheets, Notion, Airtable, HubSpot, Jira and the rest) come across as "Use an app" with their details, and n8n's app triggers as "When an app has something new". The remark on each says what to check.
+- An action may now carry `query` (details that go in the address when filled in), `types` (details sent as a number, yes/no, list or object), `drop_empty` (details left empty are not sent), `about` and, for a list, `id`.
+
+## What 0.7.1 added: app actions are standard steps
+
+- **Every app action is a step in the step list.** Type an app's name ("slack", "notion") or what you want done ("send email") in "Find a step..." and pick the action. It lands on the canvas with its app, action and details filled in. App starts are there too ("When GitHub has something new").
+- No other workflow program is needed or used. A workflow file saved from n8n still opens: it is turned into a Joy Flow workflow made of these standard steps.
 
 ## The API on port 5670
 
@@ -192,6 +207,7 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `GET /api/plugins`, `POST /api/plugins`, `DELETE /api/plugins/NAME` | WebAssembly plug-in steps. |
 | `GET /api/share`, `PUT /api/share` | Sharing with other computers. |
 | `POST /api/mcp/tools`, `POST /api/try` | Used by the editor: a tool server's tools; try an expression. |
+| `GET /api/apps`, `POST /api/apps`, `DELETE /api/apps/NAME` | The apps (ready-made and your own). `POST` adds one from `{"url"}` or `{"text"}` (an API description) or `{"mcp"}` (a saved tool server connection), with an optional `"name"`. Only your own can be removed. |
 | `GET /api/models?credential=NAME&url=ADDRESS` | The models an AI address offers (its `/v1/models`, else Ollama's `/api/tags`), for the model boxes. |
 | `GET /api/oauth`, `POST /api/oauth/start`, `GET /api/oauth/status/STATE` | One-click sign-in (OAuth 2 with PKCE) for Google, Microsoft, Slack, GitHub and X: the services, whether their app is saved, and the callback address. `start` takes `{"provider", "client_id", "client_secret", "name", "scope"}` and gives the service's page to open. |
 

@@ -8,7 +8,11 @@ use serde_json::Value;
 use std::path::{Component, PathBuf};
 
 fn rules(exec: &Exec) -> Option<&Value> {
-    let a = &exec.wf["settings"]["allow"];
+    rules_wf(&exec.wf)
+}
+
+fn rules_wf(wf: &Value) -> Option<&Value> {
+    let a = &wf["settings"]["allow"];
     (a["on"] == true).then_some(a)
 }
 
@@ -58,7 +62,12 @@ pub fn file(exec: &Exec, path: &str, write: bool) -> Result<(), String> {
 }
 
 pub fn program(exec: &Exec, program: &str) -> Result<(), String> {
-    let Some(a) = rules(exec) else { return Ok(()) };
+    program_wf(&exec.wf, program)
+}
+
+/// The same checks for a start step that looks outward before any run exists.
+pub fn program_wf(wf: &Value, program: &str) -> Result<(), String> {
+    let Some(a) = rules_wf(wf) else { return Ok(()) };
     let base = program.rsplit('/').next().unwrap_or(program);
     if list(a, "programs").iter().any(|p| p == program || p == base || p == "*") {
         Ok(())
@@ -75,7 +84,11 @@ pub fn host_of(url: &str) -> String {
 }
 
 pub fn net(exec: &Exec, url: &str) -> Result<(), String> {
-    let Some(a) = rules(exec) else { return Ok(()) };
+    net_wf(&exec.wf, url)
+}
+
+pub fn net_wf(wf: &Value, url: &str) -> Result<(), String> {
+    let Some(a) = rules_wf(wf) else { return Ok(()) };
     let host = host_of(url);
     let ok = list(a, "hosts").iter().any(|h| {
         let h = h.to_lowercase();
@@ -139,6 +152,17 @@ pub fn needs(wf: &Value) -> Value {
                 }
             }
             "http.request" | "web.read" | "rss.read" | "trigger.rss" | "browser.page" => add(&mut hosts, host_of(&s("url"))),
+            "app.call" | "trigger.app" => {
+                // The app's own address, when the action has a fixed one.
+                if let Some(a) = crate::apps::find(&s("app")) {
+                    if let Some(o) = a["ops"].as_array().into_iter().flatten().find(|o| o["op"] == s("op").as_str()) {
+                        let url = o["url"].as_str().unwrap_or("");
+                        if url.starts_with("http") && !host_of(url).contains('{') {
+                            add(&mut hosts, host_of(url));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         if t == "browser.page" {

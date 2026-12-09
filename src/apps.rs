@@ -349,9 +349,105 @@ fn s3(c: &mut Ctx) -> Result<Ports, String> {
 
 /// Ready-made calls. `{name}` in an address or body is a value the person fills in;
 /// `{secret}` is the connection's key. Written from the services' public API descriptions.
-pub fn catalog() -> &'static Value {
+fn builtin() -> &'static Value {
     static C: OnceLock<Value> = OnceLock::new();
     C.get_or_init(|| serde_json::from_str(include_str!("apps.json")).expect("apps.json is valid"))
+}
+
+fn own_dir() -> std::path::PathBuf {
+    store::home().join("apps")
+}
+
+fn file_name(app: &str) -> String {
+    let slug: String = app.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    format!("{}.json", slug.trim_matches('-'))
+}
+
+fn usable(a: &Value) -> bool {
+    a["app"].as_str().map(|n| !n.trim().is_empty()).unwrap_or(false) && a["ops"].as_array().map(|o| !o.is_empty() && o.iter().all(|o| o["op"].is_string() && o["fields"].is_object())).unwrap_or(false)
+}
+
+/// The apps this computer added itself (from an API description or a tool server),
+/// kept as files under `apps/`.
+pub fn own() -> Vec<Value> {
+    let mut out: Vec<Value> = std::fs::read_dir(own_dir()).into_iter().flatten().flatten().filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false)).filter_map(|e| store::read_json(&e.path())).filter(usable).filter(|a| !builtin().as_array().unwrap().iter().any(|b| b["app"] == a["app"])).collect();
+    out.sort_by_key(|a| text(&a["app"]).to_lowercase());
+    out
+}
+
+/// Every app: the ready-made ones, then this computer's own.
+pub fn catalog() -> Value {
+    let mut all = builtin().as_array().cloned().unwrap_or_default();
+    all.extend(own());
+    Value::Array(all)
+}
+
+pub fn find(app: &str) -> Option<Value> {
+    builtin().as_array().unwrap().iter().find(|a| a["app"] == app).cloned().or_else(|| own().into_iter().find(|a| a["app"] == app))
+}
+
+/// Keeps an app of this computer's own. A ready-made app's name can't be taken.
+pub fn save_own(app: &Value) -> Result<Value, String> {
+    if !usable(app) {
+        return Err("an app needs a name and at least one action".into());
+    }
+    let name = text(&app["app"]).trim().to_string();
+    if builtin().as_array().unwrap().iter().any(|b| b["app"] == name.as_str()) {
+        return Err(format!("there is already a ready-made app called {name}: give yours another name"));
+    }
+    let file = file_name(&name);
+    if file == ".json" {
+        return Err("the app's name needs a letter or a number".into());
+    }
+    let mut app = app.clone();
+    app["app"] = json!(name);
+    std::fs::create_dir_all(own_dir()).map_err(|e| format!("can't make the apps folder: {e}"))?;
+    store::write_json(&own_dir().join(file), &app)?;
+    Ok(summary(&app, true))
+}
+
+pub fn remove_own(name: &str) -> bool {
+    let f = own_dir().join(file_name(name));
+    f.starts_with(own_dir()) && std::fs::remove_file(f).is_ok()
+}
+
+fn summary(a: &Value, own: bool) -> Value {
+    json!({"app": a["app"], "own": own, "actions": a["ops"].as_array().map(|o| o.len()).unwrap_or(0), "connection": a["connection"], "about": a["about"], "from": a["from"],
+        "watch": a["ops"].as_array().into_iter().flatten().filter(|o| o["items"].is_string()).count()})
+}
+
+/// The list the editor's Apps window shows.
+pub fn list() -> Value {
+    let mut out: Vec<Value> = builtin().as_array().unwrap().iter().map(|a| summary(a, false)).collect();
+    out.extend(own().iter().map(|a| summary(a, true)));
+    Value::Array(out)
+}
+
+/// The settings of "Use an app" (or, with `watch`, of "When an app has something new"),
+/// from the apps as they stand now.
+pub fn params(watch: bool) -> Value {
+    let all = catalog();
+    let apps: Vec<&Value> = all.as_array().unwrap().iter().filter(|a| !watch || a["ops"].as_array().unwrap().iter().any(|o| o["items"].is_string())).collect();
+    let ops = |a: &Value| a["ops"].as_array().unwrap().iter().filter(|o| !watch || o["items"].is_string()).cloned().collect::<Vec<_>>();
+    let first = if watch { ("GitHub", "List open issues") } else { ("Slack", "Send a message") };
+    let first_fields = find(first.0).and_then(|a| a["ops"].as_array().unwrap().iter().find(|o| o["op"] == first.1).map(|o| o["fields"].clone())).unwrap_or_else(|| json!({}));
+    let rows = |f: &Value| json!(f.as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>());
+    let mut p = vec![
+        json!({"name": "app", "label": "App", "kind": "choice", "options": apps.iter().map(|a| a["app"].clone()).collect::<Vec<_>>(), "default": first.0}),
+        json!({"name": "op", "label": if watch { "Look at" } else { "Action" }, "kind": "choice", "by": "app", "options_by": apps.iter().map(|a| (text(&a["app"]), json!(ops(a).iter().map(|o| o["op"].clone()).collect::<Vec<_>>()))).collect::<Map<String, Value>>(), "default": first.1}),
+        json!({"name": "credential", "label": "Connection", "kind": "credential", "default": "", "help_by": apps.iter().map(|a| (text(&a["app"]), json!(format!("Needs: {}", text(&a["connection"]))))).collect::<Map<String, Value>>()}),
+        json!({"name": "values", "label": "Details", "kind": "fields", "default": rows(&first_fields),
+            "defaults_by": apps.iter().flat_map(|a| ops(a).into_iter().map(move |o| (format!("{}/{}", text(&a["app"]), text(&o["op"])), rows(&o["fields"])))).collect::<Map<String, Value>>(),
+            "help_by": apps.iter().flat_map(|a| ops(a).into_iter().filter(|o| o["about"].is_string()).map(move |o| (format!("{}/{}", text(&a["app"]), text(&o["op"])), o["about"].clone()))).collect::<Map<String, Value>>()}),
+    ];
+    if watch {
+        p.push(json!({"name": "id", "label": "What tells two entries apart", "kind": "text", "default": "id", "help": "The field that is different for every entry (id, key, url...). Entries not seen before start a run."}));
+        p.push(json!({"name": "every", "label": "Look every (minutes)", "kind": "number", "default": 5}));
+        p.push(json!({"name": "most", "label": "Most new entries per look", "kind": "number", "default": 50}));
+    } else {
+        p.push(json!({"name": "fail", "label": "Fail when the app refuses", "kind": "yes", "default": true}));
+    }
+    Value::Array(p)
 }
 
 /// Fills `{name}` places. A text that is exactly one place keeps the value's type.
@@ -383,12 +479,147 @@ pub fn mime(to: &str, subject: &str, body: &str) -> String {
     expr::b64(msg.as_bytes()).replace('+', "-").replace('/', "_").trim_end_matches('=').to_string()
 }
 
+/// A value typed as text, as the kind the app's description asks for.
+fn typed(v: &Value, ty: &str) -> Value {
+    let Some(s) = v.as_str() else { return v.clone() };
+    let t = s.trim();
+    match ty {
+        "integer" => t.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| v.clone()),
+        "number" => t.parse::<f64>().map(|n| json!(n)).unwrap_or_else(|_| v.clone()),
+        "boolean" => match t.to_lowercase().as_str() {
+            "true" | "yes" | "1" => json!(true),
+            "false" | "no" | "0" => json!(false),
+            _ => v.clone(),
+        },
+        "array" | "object" => match serde_json::from_str::<Value>(t) {
+            Ok(j) if j.is_array() || j.is_object() => j,
+            _ if ty == "array" && !t.is_empty() => json!(t.split(',').map(|x| x.trim()).collect::<Vec<_>>()),
+            _ => v.clone(),
+        },
+        _ => v.clone(),
+    }
+}
+
+fn empty(v: &Value) -> bool {
+    v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false)
+}
+
+/// Takes out what was left empty, so an app is not sent blank settings.
+fn prune(v: Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| (k, prune(x))).filter(|(_, x)| !empty(x) && !x.as_object().map(|m| m.is_empty()).unwrap_or(false)).collect()),
+        o => o,
+    }
+}
+
+pub struct Sent {
+    pub status: u16,
+    pub body: Value,
+    pub raw: String,
+    pub refused: bool,
+}
+
+/// One call to an app. `values` are the action's details by name; `allow` says whether
+/// the workflow may reach an address (or run a tool server's program).
+pub fn send(a: &Value, o: &Value, mut values: Map<String, Value>, cred: &Option<crate::creds::Auth>, allow: &dyn Fn(&str, bool) -> Result<(), String>) -> Result<Sent, String> {
+    let app = text(&a["app"]);
+    let drop = o["drop_empty"] == true;
+    for (k, ty) in o["types"].as_object().into_iter().flatten() {
+        if let Some(v) = values.get(k).cloned() {
+            values.insert(k.clone(), typed(&v, ty.as_str().unwrap_or("")));
+        }
+    }
+    // An app that is a tool server: the action is one of its tools.
+    if let Some(server) = a["mcp"].as_str() {
+        let auth = crate::creds::auth(server).map_err(|e| format!("{app}: its tool server connection '{server}' can't be used: {e}"))?;
+        let target = nodes::mcp_target("mcp.call", &Value::Null, Some(&auth), &|_| Ok(String::new()), &|_| Ok(Value::Null))?;
+        match &target {
+            nodes::McpTarget::Program { program, .. } => allow(program, true)?,
+            nodes::McpTarget::Web { url, .. } => allow(url, false)?,
+        }
+        let args = prune(Value::Object(values));
+        let r = nodes::mcp(&target, o["tool"].as_str().unwrap_or(""), &args, Duration::from_secs(120))?;
+        let body = if r["data"].is_null() { r.clone() } else { r["data"].clone() };
+        return Ok(Sent { status: 200, raw: text(&r["text"]), body, refused: false });
+    }
+    let secret = cred.as_ref().map(|a| ["token", "value", "password"].iter().map(|k| text(&a.data[*k])).find(|v| !v.is_empty()).unwrap_or_default()).unwrap_or_default();
+    values.insert("secret".into(), json!(secret));
+    if o["mime"] == true {
+        values.insert("raw".into(), json!(mime(&text(values.get("to").unwrap_or(&Value::Null)), &text(values.get("subject").unwrap_or(&Value::Null)), &text(values.get("text").unwrap_or(&Value::Null)))));
+    }
+    values.insert("unique".into(), json!(store::new_id("m")));
+    // An address typed whole (a webhook, a home server) is used as typed; other values
+    // are made safe for an address.
+    let tmpl = o["url"].as_str().unwrap_or("");
+    let mut url = match tmpl.strip_prefix('{').and_then(|u| u.split_once('}')) {
+        Some((first, rest)) => format!("{}{}", text(values.get(first).unwrap_or(&Value::Null)).trim().trim_end_matches('/'), text(&place(&json!(rest), &values, true))),
+        None => text(&place(&json!(tmpl), &values, true)),
+    };
+    for (k, v) in o["query"].as_object().into_iter().flatten() {
+        let val = place(v, &values, false);
+        if empty(&val) {
+            continue;
+        }
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str(&format!("{}={}", expr::url_encode(k), expr::url_encode(&text(&val))));
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!("'{url}' is not a web address: fill in the action's fields"));
+    }
+    allow(&url, false)?;
+    let method = o["method"].as_str().unwrap_or("GET");
+    let mut req = nodes::agent(&url, Duration::from_secs(60))?.request(method, &url).set("User-Agent", "Joy-Flow");
+    for (k, v) in a["headers"].as_object().into_iter().flatten() {
+        req = req.set(k, &text(v));
+    }
+    for (k, v) in o["headers_from"].as_object().into_iter().flatten() {
+        let val = text(&place(v, &values, false));
+        if !(drop && val.trim().is_empty()) {
+            req = req.set(k, &val);
+        }
+    }
+    if o["no_auth"] != true {
+        req = nodes::sign(req, cred);
+    }
+    let tidy = |v: Value| if drop { prune(v) } else { v };
+    let sent = if o["form"].is_object() {
+        let f = tidy(place(&o["form"], &values, false));
+        let pairs: Vec<(String, String)> = f.as_object().unwrap().iter().map(|(k, v)| (k.clone(), text(v))).collect();
+        req.send_form(&pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>())
+    } else if o["text"].is_string() {
+        req.send_string(&text(&place(&o["text"], &values, false)))
+    } else if o["body"].is_null() {
+        req.call()
+    } else {
+        req.set("Content-Type", "application/json").send_string(&tidy(place(&o["body"], &values, false)).to_string())
+    };
+    let (status, raw) = match sent {
+        Ok(r) => (r.status(), r.into_string().unwrap_or_default()),
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap_or_default()),
+        Err(e) => return Err(format!("can't reach {app}: {e}")),
+    };
+    let body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!(raw));
+    let refused = status >= 400 || o["ok"].as_str().map(|f| body[f] == false).unwrap_or(false);
+    Ok(Sent { status, body, raw, refused })
+}
+
+/// The entries of an answer that an action says is a list.
+pub fn entries(o: &Value, body: &Value) -> Vec<Value> {
+    let Some(path) = o["items"].as_str() else { return vec![] };
+    let list = if path.is_empty() { body.clone() } else { expr::get_path(body, path) };
+    list.as_array().into_iter().flatten().map(|x| if x.is_object() { x.clone() } else { json!({ "value": x }) }).collect()
+}
+
+fn pick(app: &str, op: &str) -> Result<(Value, Value), String> {
+    let a = find(app).ok_or_else(|| format!("there is no app '{app}'"))?;
+    let o = a["ops"].as_array().unwrap().iter().find(|o| o["op"] == op).cloned().ok_or_else(|| format!("{app} has no action '{op}'"))?;
+    Ok((a, o))
+}
+
 fn app_call(c: &mut Ctx) -> Result<Ports, String> {
     let cred = c.credential("credential")?;
     let (app, op) = (text(&c.raw("app")), text(&c.raw("op")));
-    let a = catalog().as_array().unwrap().iter().find(|a| a["app"] == app.as_str()).ok_or_else(|| format!("there is no app '{app}'"))?;
-    let o = a["ops"].as_array().unwrap().iter().find(|o| o["op"] == op.as_str()).ok_or_else(|| format!("{app} has no action '{op}'"))?;
-    let secret = cred.as_ref().map(|a| ["token", "value", "password"].iter().map(|k| text(&a.data[*k])).find(|v| !v.is_empty()).unwrap_or_default()).unwrap_or_default();
+    let (a, o) = pick(&app, &op)?;
     let mut out = Vec::new();
     for i in 0..c.items().len() {
         let mut values = Map::new();
@@ -401,68 +632,97 @@ fn app_call(c: &mut Ctx) -> Result<Ports, String> {
                 values.insert(name.trim().to_string(), row["value"].clone());
             }
         }
-        values.insert("secret".into(), json!(secret));
-        if o["mime"] == true {
-            values.insert("raw".into(), json!(mime(&text(values.get("to").unwrap_or(&Value::Null)), &text(values.get("subject").unwrap_or(&Value::Null)), &text(values.get("text").unwrap_or(&Value::Null)))));
+        let exec = &*c.exec;
+        let r = send(&a, &o, values, &cred, &|what, program| if program { crate::perms::program(exec, what) } else { crate::perms::net(exec, what) })?;
+        if r.refused && c.flag("fail", i)? {
+            return Err(format!("{app} refused ({}): {}", r.status, r.raw.chars().take(400).collect::<String>()));
         }
-        values.insert("unique".into(), json!(store::new_id("m")));
-        // An address typed whole (a webhook, a home server) is used as typed; other values
-        // are made safe for an address.
-        let tmpl = o["url"].as_str().unwrap_or("");
-        let url = match tmpl.strip_prefix('{').and_then(|u| u.split_once('}')) {
-            Some((first, rest)) => format!("{}{}", text(values.get(first).unwrap_or(&Value::Null)).trim().trim_end_matches('/'), text(&place(&json!(rest), &values, true))),
-            None => text(&place(&json!(tmpl), &values, true)),
-        };
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err(format!("'{url}' is not a web address: fill in the action's fields"));
-        }
-        crate::perms::net(c.exec, &url)?;
-        let method = o["method"].as_str().unwrap_or("GET");
-        let mut req = nodes::agent(&url, Duration::from_secs(60))?.request(method, &url).set("User-Agent", "Joy-Flow");
-        for (k, v) in a["headers"].as_object().into_iter().flatten() {
-            req = req.set(k, &text(v));
-        }
-        for (k, v) in o["headers_from"].as_object().into_iter().flatten() {
-            req = req.set(k, &text(&place(v, &values, false)));
-        }
-        if o["no_auth"] != true {
-            req = nodes::sign(req, &cred);
-        }
-        let sent = if o["form"].is_object() {
-            let f = place(&o["form"], &values, false);
-            let pairs: Vec<(String, String)> = f.as_object().unwrap().iter().map(|(k, v)| (k.clone(), text(v))).collect();
-            req.send_form(&pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>())
-        } else if o["text"].is_string() {
-            req.send_string(&text(&place(&o["text"], &values, false)))
-        } else if o["body"].is_null() {
-            req.call()
+        if o["items"].is_string() && !r.refused {
+            out.extend(entries(&o, &r.body));
         } else {
-            req.set("Content-Type", "application/json").send_string(&place(&o["body"], &values, false).to_string())
-        };
-        let (status, body) = match sent {
-            Ok(r) => (r.status(), r.into_string().unwrap_or_default()),
-            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap_or_default()),
-            Err(e) => return Err(format!("can't reach {app}: {e}")),
-        };
-        let v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!(body));
-        let refused = status >= 400 || o["ok"].as_str().map(|f| v[f] == false).unwrap_or(false);
-        if refused && c.flag("fail", i)? {
-            return Err(format!("{app} refused ({status}): {}", body.chars().take(400).collect::<String>()));
-        }
-        match o["items"].as_str().filter(|_| !refused) {
-            Some(path) => {
-                let list = if path.is_empty() { v.clone() } else { expr::get_path(&v, path) };
-                out.extend(list.as_array().into_iter().flatten().map(|x| if x.is_object() { x.clone() } else { json!({ "value": x }) }));
-            }
-            None => {
-                let mut item = c.items()[i].as_object().cloned().map(Value::Object).unwrap_or_else(|| json!({}));
-                item["status"] = json!(status);
-                item["result"] = v;
-                out.push(item);
-            }
+            let mut item = c.items()[i].as_object().cloned().map(Value::Object).unwrap_or_else(|| json!({}));
+            item["status"] = json!(r.status);
+            item["result"] = r.body;
+            out.push(item);
         }
     }
     Ok(vec![("main".to_string(), out)])
+}
+
+/// What is new in an app since the last look, for "When an app has something new" (none
+/// on the first look, which only notes what is there). What was seen is kept in
+/// app-seen.json.
+pub fn new_in_app(wf: &Value, node: &Value, key: &str) -> Result<Vec<Value>, String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let p = &node["params"];
+    let (a, o) = pick(p["app"].as_str().unwrap_or(""), p["op"].as_str().unwrap_or(""))?;
+    if !o["items"].is_string() {
+        return Err(format!("{}: '{}' does not give a list to look through", text(&a["app"]), text(&o["op"])));
+    }
+    let cred = match p["credential"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => Some(crate::creds::auth(name)?),
+        None => None,
+    };
+    let mut values: Map<String, Value> = o["fields"].as_object().cloned().unwrap_or_default();
+    for row in p["values"].as_array().into_iter().flatten() {
+        let name = text(&row["name"]);
+        if !name.trim().is_empty() {
+            values.insert(name.trim().to_string(), row["value"].clone());
+        }
+    }
+    // A start step has no item yet: {{ }} can read the clock and the saved variables, and
+    // a detail that reads an item comes out empty.
+    struct Quiet(Value);
+    impl expr::Scope for Quiet {
+        fn var(&self, n: &str) -> Value {
+            match n {
+                "now" => json!(crate::clock::iso(crate::clock::now_ms())),
+                "vars" => self.0.clone(),
+                _ => Value::Null,
+            }
+        }
+        fn node(&self, _: &str) -> Value {
+            Value::Null
+        }
+    }
+    let quiet = Quiet(store::variables());
+    for v in values.values_mut() {
+        if text(v).contains("{{") {
+            *v = expr::fill_value(v, &quiet).unwrap_or(Value::Null);
+            if v.is_null() {
+                *v = json!("");
+            }
+        }
+    }
+    let r = send(&a, &o, values, &cred, &|what, program| if program { crate::perms::program_wf(wf, what) } else { crate::perms::net_wf(wf, what) })?;
+    if r.refused {
+        return Err(format!("{} refused ({}): {}", text(&a["app"]), r.status, r.raw.chars().take(300).collect::<String>()));
+    }
+    let field = p["id"].as_str().map(str::trim).filter(|s| !s.is_empty()).or(o["id"].as_str()).unwrap_or("id").to_string();
+    let id_of = |e: &Value| match expr::get_path(e, &field) {
+        Value::Null => sha256_hex(e.to_string().as_bytes()),
+        v => text(&v),
+    };
+    let list = entries(&o, &r.body);
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = store::home().join("app-seen.json");
+    let mut all = store::read_json(&file).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    let first = !all[key].is_array();
+    let mut seen: Vec<String> = all[key].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
+    let mut fresh = Vec::new();
+    for e in list {
+        let id = id_of(&e);
+        if !seen.contains(&id) {
+            seen.push(id);
+            fresh.push(e);
+        }
+    }
+    let skip = seen.len().saturating_sub(5_000);
+    all[key] = json!(seen[skip..]);
+    store::write_json(&file, &all)?;
+    let most = p["most"].as_f64().or_else(|| text(&p["most"]).parse().ok()).unwrap_or(50.0).max(1.0) as usize;
+    fresh.truncate(most);
+    Ok(if first { vec![] } else { fresh })
 }
 
 pub fn run(c: &mut Ctx) -> Result<Ports, String> {

@@ -12,6 +12,7 @@
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
 //!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
 //!   joyflow templates [ID]              the ready-made workflows; with an id, saves one
+//!   joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME
 //!   joyflow plugin [add FILE.wasm | remove NAME]          plug-in steps
 //!   joyflow share [on [--steps] | off | new-password]     let other computers run workflows here
 //!   joyflow on|off WORKFLOW             switch a workflow on or off
@@ -39,6 +40,7 @@ mod net;
 mod mcpserver;
 mod nodes;
 mod oauth;
+mod openapi;
 mod pack;
 mod peer;
 mod perms;
@@ -255,6 +257,30 @@ fn real_main() -> Result<(), String> {
                 println!("sharing is on (restart `joyflow serve` if it was off before)\n  other computers use this computer's address with port {PORT} and the password {}\n  they may run {}", expr::text(&s["token"]), if s["steps"] == true { "workflows and single steps" } else { "workflows only" });
             } else {
                 println!("sharing is off");
+            }
+            Ok(())
+        }
+        "app" => {
+            match args.get(1).map(|s| s.as_str()) {
+                // An API description: a web address or a file.
+                Some("add") => {
+                    let what = arg(2)?;
+                    let name = args.get(3).cloned().unwrap_or_default();
+                    let body = if what.starts_with("http://") || what.starts_with("https://") { json!({"url": what, "name": name}) } else { json!({"text": std::fs::read_to_string(&what).map_err(|e| format!("can't read {what}: {e}"))?, "name": name}) };
+                    let a = openapi::add(&body)?;
+                    println!("added the app {} with {} actions ({} of them lists that can start a workflow)", expr::text(&a["app"]), a["actions"], a["watch"]);
+                }
+                Some("mcp") => {
+                    let a = openapi::add(&json!({"mcp": arg(2)?, "name": args.get(3).cloned().unwrap_or_default()}))?;
+                    println!("added the app {} with {} actions", expr::text(&a["app"]), a["actions"]);
+                }
+                Some("remove") => println!("{}", if apps::remove_own(&arg(2)?) { "removed" } else { "there is no app of your own by that name" }),
+                Some("list") | None => {
+                    for a in apps::list().as_array().into_iter().flatten() {
+                        println!("{:<34} {:>4} actions  {}", expr::text(&a["app"]), a["actions"], if a["own"] == true { "yours" } else { "" });
+                    }
+                }
+                _ => return Err("use: joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME".into()),
             }
             Ok(())
         }

@@ -93,6 +93,7 @@ pub fn kinds() -> &'static Vec<Kind> {
             k("trigger.rss", "When a feed has something new", "Start", "Looks at an RSS or Atom feed and starts once for each new entry (title, link, id, published, summary). The first look only notes what is there.", NONE, M, json!([
                 {"name": "url", "label": "Feed address", "kind": "text", "default": "https://example.com/feed.xml"},
                 {"name": "every", "label": "Look every (minutes)", "kind": "number", "default": 15}])),
+            k("trigger.app", "When an app has something new", "Start", "Looks at an app's list (new issues, rows, orders, messages...) every few minutes and starts once for each entry it has not seen before. The first look only notes what is there.", NONE, M, crate::apps::params(true)),
             k("trigger.start", "When the computer starts", "Start", "Starts once each time Joy Flow starts (at sign-in).", NONE, M, json!([])),
             k("trigger.error", "When a workflow fails", "Start", "Starts when another workflow ends with an error, with what went wrong.", NONE, M, json!([
                 {"name": "workflow", "label": "Only this workflow (name or id)", "kind": "text", "default": "", "help": "Empty = any workflow."}])),
@@ -309,13 +310,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "url", "label": "Feed address", "kind": "text", "default": "https://example.com/feed.xml"},
                 {"name": "only_new", "label": "Only entries not seen before", "kind": "yes", "default": true},
                 {"name": "most", "label": "Most entries", "kind": "number", "default": 20}])),
-            k("app.call", "Use an app", "Apps", "Ready-made actions for well-known services: chat, calendar, sheets, tasks, code hosting, smart home and more.", M, M, json!([
-                {"name": "app", "label": "App", "kind": "choice", "options": crate::apps::catalog().as_array().unwrap().iter().map(|a| a["app"].clone()).collect::<Vec<_>>(), "default": "Slack"},
-                {"name": "op", "label": "Action", "kind": "choice", "by": "app", "options_by": crate::apps::catalog().as_array().unwrap().iter().map(|a| (text(&a["app"]), json!(a["ops"].as_array().unwrap().iter().map(|o| o["op"].clone()).collect::<Vec<_>>()))).collect::<Map<String, Value>>(), "default": "Send a message"},
-                {"name": "credential", "label": "Connection", "kind": "credential", "default": "", "help_by": crate::apps::catalog().as_array().unwrap().iter().map(|a| (text(&a["app"]), json!(format!("Needs: {}", text(&a["connection"]))))).collect::<Map<String, Value>>()},
-                {"name": "values", "label": "Details", "kind": "fields", "default": [{"name": "channel", "value": "#general"}, {"name": "text", "value": "{{ $json.message }}"}],
-                 "defaults_by": crate::apps::catalog().as_array().unwrap().iter().flat_map(|a| a["ops"].as_array().unwrap().iter().map(move |o| (format!("{}/{}", text(&a["app"]), text(&o["op"])), json!(o["fields"].as_object().unwrap().iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>())))).collect::<Map<String, Value>>()},
-                {"name": "fail", "label": "Fail when the app refuses", "kind": "yes", "default": true}])),
+            k("app.call", "Use an app", "Apps", "Ready-made actions for well-known services, and for the apps you added yourself from an API description or a tool server.", M, M, crate::apps::params(false)),
             k("email.send", "Send an email", "Apps", "Sends mail through your own mail account.", M, M, json!([
                 {"name": "credential", "label": "Email account", "kind": "credential", "only": ["email"], "default": ""},
                 {"name": "to", "label": "To (commas between several)", "kind": "text", "default": "{{ $json.email }}"},
@@ -392,7 +387,9 @@ pub fn kind(ty: &str) -> Option<&'static Kind> {
 
 /// The list the editor asks for.
 pub fn catalog() -> Value {
-    Value::Array(kinds().iter().map(|k| json!({"type": k.ty, "label": k.label, "group": k.group, "about": k.about, "trigger": k.trigger, "inputs": k.inputs, "outputs": k.outputs, "params": k.params})).collect())
+    // The apps can change while Joy Flow runs (one added, one removed), so their settings are made afresh.
+    Value::Array(kinds().iter().map(|k| json!({"type": k.ty, "label": k.label, "group": k.group, "about": k.about, "trigger": k.trigger, "inputs": k.inputs, "outputs": k.outputs,
+        "params": match k.ty { "app.call" => crate::apps::params(false), "trigger.app" => crate::apps::params(true), _ => k.params.clone() }})).collect())
 }
 
 pub struct Ctx<'a> {

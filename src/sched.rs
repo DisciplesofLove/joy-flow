@@ -308,6 +308,22 @@ pub fn run_forever() -> ! {
                             });
                         }
                     }
+                    "trigger.app" => {
+                        let every = (p(node, "every", "5").parse::<f64>().unwrap_or(5.0) * 60.0).max(20.0);
+                        if mail.get(&key).map(|t| t.elapsed().as_secs_f64() >= every).unwrap_or(true) {
+                            mail.insert(key.clone(), Instant::now());
+                            let (w, node) = (w.clone(), node.clone());
+                            std::thread::spawn(move || match crate::apps::new_in_app(&w, &node, &key) {
+                                // One run per entry, oldest first (lists come newest first).
+                                Ok(items) => {
+                                    for item in items.into_iter().rev() {
+                                        fire(&w, &node, "app", vec![item]);
+                                    }
+                                }
+                                Err(e) => eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]),
+                            });
+                        }
+                    }
                     "trigger.email" => {
                         let every = (p(node, "every", "5").parse::<f64>().unwrap_or(5.0) * 60.0).max(10.0);
                         if mail.get(&key).map(|t| t.elapsed().as_secs_f64() >= every).unwrap_or(true) {

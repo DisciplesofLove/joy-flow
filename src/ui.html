@@ -110,6 +110,7 @@ textarea.code{min-height:220px;white-space:pre;tab-size:2}
     <button onclick="showApprovals()">Approvals<span id="apc"></span></button>
     <button onclick="showRuns('')">All runs</button>
     <button onclick="showSignins()">Connections</button>
+    <button onclick="showApps()">Apps</button>
     <button onclick="showMore()">Plug-ins and sharing</button>
     <button onclick="importWf()">Import a workflow file</button>
     <div id="stat" class="help"></div>
@@ -211,13 +212,24 @@ function drawPalette(){const q=$("#find").value.toLowerCase(),box=$("#kinds");bo
   if(q&&cur){const hits=cur.nodes.filter(n=>(n.name+" "+JSON.stringify(n.params)).toLowerCase().includes(q));if(hits.length){box.append(el("div","grp","On the canvas"));for(const n of hits){const d=el("div","kind",`<b style="background:${COL[kmap[n.type].group]||"#888"}"></b><span>${esc(n.name)}</span>`);d.onclick=()=>{sel=n.id;tab="settings";draw();reveal(n)};box.append(d)}}}
   for(const k of kinds){if(q&&!(k.label+k.about+k.group).toLowerCase().includes(q))continue;
     if(k.group!=g){g=k.group;box.append(el("div","grp",esc(g)))}
-    const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(k.label)}</span>`);d.title=k.about;d.onclick=()=>addNode(k);box.append(d)}}
+    const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(k.label)}</span>`);d.title=k.about;d.onclick=()=>addNode(k);box.append(d)}
+  appSteps(q,box)}
+// Every app's actions are standard steps: find "slack" or "send email" and pick one.
+function appSteps(q,box){const call=kmap["app.call"],watch=kmap["trigger.app"];if(!call)return;
+  const by=k=>(k&&k.params.find(f=>f.name=="op")||{}).options_by||{};const acts=by(call),news=by(watch);const apps=Object.keys(acts);
+  if(!q){box.append(el("div","grp","All apps"));const d=el("div","kind",`<b style="background:${COL[call.group]||"#888"}"></b><span>${apps.length} apps: type a name above</span>`);d.title="Every app's actions are steps. Type an app's name (Slack, Gmail, Notion...) or what you want done.";d.onclick=()=>$("#find").focus();box.append(d);return}
+  const rows=[];const words=q.split(/\s+/).filter(x=>x);const hit=t=>words.every(w=>t.toLowerCase().includes(w));
+  for(const a of apps){for(const o of acts[a])if(hit(a+" "+o))rows.push([call,a,o,a+": "+o]);for(const o of news[a]||[])if(hit(a+" new "+o)||hit("when "+a))rows.push([watch,a,o,"When "+a+" has something new: "+o])}
+  if(!rows.length)return;box.append(el("div","grp","App steps"));
+  for(const [k,a,o,label] of rows.slice(0,80)){const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(label)}</span>`);d.title=((k.params.find(f=>f.name=="values")||{}).help_by||{})[a+"/"+o]||label;
+    d.onclick=()=>addNode(k,{name:k==call?label:a+" has something new",params:{app:a,op:o,values:JSON.parse(JSON.stringify(((k.params.find(f=>f.name=="values")||{}).defaults_by||{})[a+"/"+o]||[]))}});box.append(d)}
+  if(rows.length>80)box.append(el("div","grp",(rows.length-80)+" more: type more of the name"))}
 function defaults(k){const p={};for(const f of k.params)p[f.name]=JSON.parse(JSON.stringify(f.default??""));return p}
-function addNode(k){if(!cur)return;const c=$("#canvas").getBoundingClientRect();let x=(c.width/2-view.x)/view.z-105,y=(c.height/2-view.y)/view.z-30;
+function addNode(k,preset){if(!cur)return;const c=$("#canvas").getBoundingClientRect();let x=(c.width/2-view.x)/view.z-105,y=(c.height/2-view.y)/view.z-30;
   const s=cur.nodes.find(n=>n.id==sel);if(s){x=s.pos[0]+270;y=s.pos[1]}
   while(cur.nodes.some(n=>Math.abs(n.pos[0]-x)<40&&Math.abs(n.pos[1]-y)<40))y+=90;
-  let name=k.label,i=2;while(cur.nodes.some(n=>n.name==name))name=k.label+" "+i++;
-  const n={id:uid(),type:k.type,name,params:defaults(k),pos:[Math.round(x),Math.round(y)]};cur.nodes.push(n);
+  const base=preset&&preset.name||k.label;let name=base,i=2;while(cur.nodes.some(n=>n.name==name))name=base+" "+i++;
+  const n={id:uid(),type:k.type,name,params:Object.assign(defaults(k),preset&&preset.params||{}),pos:[Math.round(x),Math.round(y)]};cur.nodes.push(n);
   if(s&&k.inputs.length&&kmap[s.type].outputs.length){const out=kmap[s.type].outputs[0];if(!cur.edges.some(e=>e.from==s.id&&e.out==out))cur.edges.push({from:s.id,out,to:n.id,in:k.inputs[0]})}
   sel=n.id;tab="settings";touch();draw();reveal(n)}
 function reveal(n){const c=$("#canvas").getBoundingClientRect();const x=n.pos[0]*view.z+view.x,y=n.pos[1]*view.z+view.y,w=230*view.z,h=110*view.z;
@@ -305,7 +317,7 @@ function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);
   const nm=el("div",null,`<label class="f">Name of this step</label><input id="nn" value="${esc(n.name)}">`);pb.append(nm);$("#nn").onchange=e=>{const v=e.target.value.trim()||k.label;if(cur.nodes.some(x=>x!=n&&x.name==v)){toast("Another step already has that name.",true);e.target.value=n.name;return}n.name=v;touch();draw()};
   for(const f of k.params){if(!shown(f,n.params))continue;const w=el("div");w.append(el("label","f",esc(f.label)));let v=n.params[f.name]??f.default;let inp;
     const set=val=>{n.params[f.name]=val;let again=k.params.some(o=>o.show&&f.name in o.show);for(const o of k.params){if(o.by==f.name&&o.options_by){n.params[o.name]=(o.options_by[val]||[""])[0];again=true}}
-      if(n.type=="app.call"&&(f.name=="app"||f.name=="op")){const d=k.params.find(o=>o.defaults_by);const fresh=d&&d.defaults_by[n.params.app+"/"+n.params.op];if(fresh)n.params[d.name]=JSON.parse(JSON.stringify(fresh));again=true}
+      if((n.type=="app.call"||n.type=="trigger.app")&&(f.name=="app"||f.name=="op")){const d=k.params.find(o=>o.defaults_by);const fresh=d&&d.defaults_by[n.params.app+"/"+n.params.op];if(fresh)n.params[d.name]=JSON.parse(JSON.stringify(fresh));again=true}
       touch();if(again)drawPanel()};
     if(f.kind=="choice"){inp=el("select");const opts=f.options_by?(f.options_by[n.params[f.by]??k.params.find(o=>o.name==f.by).default]||[]):f.options;for(const o of opts)inp.append(new Option(o,o));if(!opts.includes(v)&&opts.length){v=opts[0];n.params[f.name]=v}inp.value=v;inp.onchange=()=>set(inp.value)}
     else if(f.options_from=="plugins"){inp=el("select");inp.append(new Option(plugins.length?"(pick one)":"(no plug-ins yet: add one under Plug-ins and sharing)",""));for(const x of plugins)inp.append(new Option(x.label+" ("+x.name+")",x.name));if(v&&!plugins.some(x=>x.name==v))inp.append(new Option(v+" (missing)",v));inp.value=v||"";inp.onchange=()=>{const pl=plugins.find(x=>x.name==inp.value);if(pl&&pl.settings)n.params.settings=JSON.parse(JSON.stringify(pl.settings));set(inp.value);drawPanel()}}
@@ -321,7 +333,7 @@ function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);
     else if(f.kind=="fields"){inp=el("div");const rows=Array.isArray(v)?v:[];const redo=()=>{inp.innerHTML="";rows.forEach((r,i)=>{const row=el("div","frow");const a=el("input");a.placeholder="field";a.value=r.name??"";const b=el("input");b.placeholder="value or {{ expression }}";b.value=typeof r.value=="string"?r.value:JSON.stringify(r.value);const x=el("button","ghost","✕");
         a.onchange=()=>{r.name=a.value;set(rows)};b.onchange=()=>{r.value=b.value;set(rows)};x.onclick=()=>{rows.splice(i,1);set(rows);redo()};row.append(a,b,x);inp.append(row)});const add=el("button",null,"+ Add a field");add.onclick=()=>{rows.push({name:"",value:""});set(rows);redo()};inp.append(add)};redo()}
     else{inp=el("input");inp.value=v;inp.oninput=()=>set(inp.value)}
-    w.append(inp);const help=f.help_by?f.help_by[n.params.app??"Slack"]:f.help;if(help)w.append(el("div","help",esc(help)));pb.append(w)}
+    w.append(inp);const help=f.help_by?(f.help_by[n.params.app+"/"+n.params.op]||f.help_by[n.params.app??"Slack"]):f.help;if(help)w.append(el("div","help",esc(help)));pb.append(w)}
   if(n.type=="mcp.call"||n.type=="craft.tool"){const b=el("button",null,"Find this server's tools");b.style.marginTop="10px";const out=el("div");b.onclick=()=>findTools(n,out,b);pb.append(b,out)}
   if(n.type=="trigger.form")pb.append(el("div","help",`Form: <b>${location.origin}/form/${esc(n.params.path||"my-form")}</b><br>Works while the workflow is switched on. To try it while off (after Save), open <a style="color:var(--accent)" target="_blank" href="/form-test/${esc(n.params.path||"my-form")}">/form-test/${esc(n.params.path||"my-form")}</a>.`));
   if(n.type=="note")return;
@@ -356,6 +368,25 @@ async function showHistory(){if(!cur)return;try{const h=await api("GET","workflo
   document.querySelectorAll("#mbody [data-v]").forEach(b=>b.onclick=async()=>{try{if(dirty)await save();cur=await api("POST","workflows/"+cur.id+"/history/"+b.dataset.v+"/restore",{});sel=null;lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();closeModal();draw();fit();loadList();toast("That version is back.")}catch(e){fail(e)}})}catch(e){fail(e)}}
 async function explainRun(id){modal(`<h3 style="margin-top:0">Why did it fail?</h3><div id="ex" class="help">Asking the AI on this computer...</div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button><button class="primary" id="exf" style="display:none">&#10024; Apply the fix</button></div>`);
   try{const r=await api("POST","runs/"+id+"/explain",{});$("#ex").innerHTML=`<pre style="font-family:inherit;font-size:14px">${esc(r.explanation)}</pre>`;if(r.fix){const b=$("#exf");b.style.display="";b.onclick=()=>{cur.nodes=r.fix.nodes;cur.edges=r.fix.edges;touch();closeModal();draw();toast("The fix is on the canvas, not saved yet. Look it over, then Run.")}}}catch(e){$("#ex").textContent=e.message;$("#ex").style.color="var(--bad)"}}
+async function reloadKinds(){kinds=await api("GET","node-types");kinds.forEach(k=>kmap[k.type]=k);if(typeof drawPanel=="function"&&cur)try{drawPanel()}catch(e){}}
+async function showApps(find){let apps=[];try{apps=await api("GET","apps")}catch(e){toast(e.message||"Can't list the apps",true);return}
+  await loadCreds();const servers=creds.filter(c=>c.kind=="mcp"||c.kind=="mcp-web");const mine=apps.filter(a=>a.own);const q=(find||"").toLowerCase();
+  const row=a=>`<tr><td><b style="all:unset;font-weight:600">${esc(a.app)}</b>${a.about?`<div class="help">${esc(a.about)}</div>`:""}</td><td class="help">${a.actions} action${a.actions==1?"":"s"}${a.watch?", "+a.watch+" can start a workflow":""}</td><td class="help">${esc(a.connection||"")}</td><td style="text-align:right">${a.own?`<button class="ghost" data-adel="${esc(a.app)}">Remove</button>`:""}</td></tr>`;
+  modal(`<h3 style="margin-top:0">Apps</h3><div class="help">${apps.length} apps are ready for "Use an app" and "When an app has something new". Any other service can be added in a minute: from its API description (most services publish one, called OpenAPI or Swagger), or from an MCP tool server you have connected.</div>
+  <h4>Add an app</h4>
+  <label class="f">From an API description: its web address</label><div class="frow"><input id="aurl" placeholder="https://example.com/openapi.json"><input id="anm" placeholder="Name (optional)" style="max-width:200px"><button class="primary" id="aadd">Add</button></div>
+  <details style="margin-top:6px"><summary class="help" style="cursor:pointer">Or paste the API description</summary><textarea id="atext" rows="6" style="width:100%;margin-top:6px" placeholder="{ &quot;openapi&quot;: &quot;3.0.0&quot;, ... }  (JSON or YAML)"></textarea></details>
+  <label class="f">From an MCP tool server</label><div class="frow">${servers.length?`<select id="asrv">${servers.map(c=>`<option>${esc(c.name)}</option>`).join("")}</select><button id="amcp">Add its tools as an app</button>`:`<span class="help">No tool server is connected yet. Add one under Connections (kind: MCP tool server), then come back.</span>`}</div>
+  <div id="ast" class="help" style="margin-top:6px"></div>
+  ${mine.length?`<h4>Your apps</h4><table>${mine.map(row).join("")}</table>`:""}
+  <h4>Ready-made apps</h4><div class="frow"><input id="afind" placeholder="Find an app" value="${esc(find||"")}"></div>
+  <table id="atab">${apps.filter(a=>!a.own&&(!q||a.app.toLowerCase().includes(q))).map(row).join("")}</table>
+  <div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  const st=$("#ast");const add=async body=>{st.textContent="Reading it...";try{const a=await api("POST","apps",body);await reloadKinds();toast(`Added ${a.app}: ${a.actions} actions`);showApps()}catch(e){st.textContent=e.message||"That did not work."}};
+  $("#aadd").onclick=()=>{const url=$("#aurl").value.trim(),text=$("#atext").value.trim(),name=$("#anm").value.trim();if(!url&&!text){st.textContent="Give the address of an API description, or paste one.";return}add(url?{url,name}:{text,name})};
+  if($("#amcp"))$("#amcp").onclick=()=>add({mcp:$("#asrv").value,name:$("#anm").value.trim()});
+  $("#afind").oninput=e=>{const q=e.target.value.toLowerCase();$("#atab").innerHTML=apps.filter(a=>!a.own&&(!q||a.app.toLowerCase().includes(q))).map(row).join("")};
+  document.querySelectorAll("[data-adel]").forEach(b=>b.onclick=async()=>{if(!confirm(`Remove the app ${b.dataset.adel}? Workflows that use it will stop working.`))return;await api("DELETE","apps/"+encodeURIComponent(b.dataset.adel));await reloadKinds();showApps()})}
 async function loadCreds(){try{const c=await api("GET","credentials");creds=c.saved;loadCreds.kinds=c.kinds}catch(e){}}
 async function showSignins(edit){await loadCreds();const kinds=loadCreds.kinds;const ed=creds.find(c=>c.name==edit);
   modal(`<h3 style="margin-top:0">Connections</h3><div class="help">Everything Joy Flow can sign in to or talk to: web services (APIs), OAuth accounts, AI services and MCP tool servers. Secrets are sealed on this computer, never shown again, and blanked out of the run history.</div>

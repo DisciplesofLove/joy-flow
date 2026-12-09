@@ -1361,7 +1361,8 @@ fn an_agent_searches_documents_as_a_tool() {
 
 #[test]
 fn every_app_action_has_its_fields() {
-    let apps = crate::apps::catalog().as_array().unwrap();
+    let all = crate::apps::catalog();
+    let apps = all.as_array().unwrap();
     assert!(apps.len() >= 50, "{} apps", apps.len());
     let mut names = std::collections::HashSet::new();
     let place = regex_lite::Regex::new(r"\{([a-z_]+)\}").unwrap();
@@ -1427,4 +1428,182 @@ fn one_click_sign_in_swaps_the_code_and_saves_a_connection_that_refreshes() {
     let x = listed.as_array().unwrap().iter().find(|p| p["id"] == "x").unwrap();
     assert_eq!((x["app_saved"].as_bool().unwrap(), x["client_id"].as_str().unwrap()), (true, "cid-1"));
     assert!(!crate::creds::list().to_string().contains("csec-HUSH"));
+}
+
+#[test]
+fn an_api_description_becomes_an_app() {
+    let _h = test_home("openapi");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let port = fake_service(move |req| {
+        s2.lock().unwrap().push(req.to_string());
+        ("application/json".into(), if req.starts_with("GET") { "{\"orders\": [{\"id\": 7, \"total\": 12.5}, {\"id\": 8, \"total\": 3}]}".into() } else { "{\"id\": 9}".to_string() })
+    });
+    // YAML, with answer codes as numbers, a $ref, a path detail, a query detail and a typed body.
+    let yaml = format!(
+        r##"openapi: 3.0.3
+info:
+  title: Corner Shop
+  version: "2"
+  description: Orders of a small shop.
+servers:
+  - url: http://127.0.0.1:{port}/v2
+components:
+  securitySchemes:
+    key:
+      type: apiKey
+      in: header
+      name: X-Shop-Key
+  schemas:
+    NewOrder:
+      type: object
+      required: [item]
+      properties:
+        item: {{ type: string, example: tea }}
+        count: {{ type: integer }}
+        gift: {{ type: boolean }}
+        note: {{ type: string }}
+paths:
+  /shops/{{shop}}/orders:
+    get:
+      summary: List orders
+      parameters:
+        - {{ name: shop, in: path, required: true, schema: {{ type: string }} }}
+        - {{ name: status, in: query, schema: {{ type: string, default: open }} }}
+        - {{ name: since, in: query, schema: {{ type: string }} }}
+      responses:
+        200:
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orders: {{ type: array, items: {{ type: object }} }}
+                  next: {{ type: string }}
+    post:
+      operationId: createOrder
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewOrder'
+      responses:
+        201:
+          description: made
+"##
+    );
+    let app = crate::openapi::app_from(&crate::openapi::read(&yaml).unwrap(), "", "").unwrap();
+    assert_eq!((app["app"].as_str().unwrap(), app["connection"].as_str().unwrap()), ("Corner Shop", "Custom header named X-Shop-Key"));
+    let ops = app["ops"].as_array().unwrap();
+    assert_eq!(ops.iter().map(|o| o["op"].as_str().unwrap()).collect::<Vec<_>>(), ["List orders", "Create order"]);
+    assert_eq!((ops[0]["items"].as_str().unwrap(), ops[0]["fields"]["status"].as_str().unwrap()), ("orders", "open"));
+    // Must-fill details come first.
+    assert_eq!(ops[1]["fields"].as_object().unwrap().keys().take(2).collect::<Vec<_>>(), ["shop", "item"]);
+    let saved = crate::apps::save_own(&app).unwrap();
+    assert_eq!((saved["actions"].as_u64().unwrap(), saved["watch"].as_u64().unwrap(), saved["own"].as_bool().unwrap()), (2, 1, true));
+    // The editor's list of apps knows it at once, for the step and for the start step.
+    let kinds = crate::nodes::catalog();
+    for ty in ["app.call", "trigger.app"] {
+        let k = kinds.as_array().unwrap().iter().find(|k| k["type"] == ty).unwrap();
+        assert!(k["params"][0]["options"].as_array().unwrap().contains(&json!("Corner Shop")), "{ty}");
+    }
+    crate::creds::save("shop", "header", &json!({"name": "X-Shop-Key", "value": "shop-KEY-1"})).unwrap();
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": {"want": "biscuits"}})),
+            ("new", "app.call", json!({"app": "Corner Shop", "op": "Create order", "credential": "shop", "values": [{"name": "shop", "value": "main st"}, {"name": "item", "value": "{{ $json.want }}"}, {"name": "count", "value": "3"}, {"name": "gift", "value": "yes"}]})),
+            ("list", "app.call", json!({"app": "Corner Shop", "op": "List orders", "credential": "shop", "values": [{"name": "shop", "value": "main st"}, {"name": "status", "value": "open"}]})),
+        ],
+        &["start>new", "new>list"],
+    );
+    let r = ok(w, vec![]);
+    assert_eq!(r, vec![json!({"id": 7, "total": 12.5}), json!({"id": 8, "total": 3})]);
+    let reqs = seen.lock().unwrap();
+    // Typed values, and the note left empty is not sent.
+    assert!(reqs[0].starts_with("POST /v2/shops/main%20st/orders ") && reqs[0].contains("X-Shop-Key: shop-KEY-1") && reqs[0].ends_with("{\"item\":\"biscuits\",\"count\":3,\"gift\":true}"), "{}", reqs[0]);
+    // The query detail left empty is not sent either.
+    assert!(reqs[1].starts_with("GET /v2/shops/main%20st/orders?status=open "), "{}", reqs[1]);
+    drop(reqs);
+    // A ready-made app's name can't be taken; an app of one's own can be removed.
+    let mut slack = app.clone();
+    slack["app"] = json!("Slack");
+    assert!(crate::apps::save_own(&slack).unwrap_err().contains("ready-made"));
+    assert!(crate::apps::remove_own("Corner Shop") && crate::apps::find("Corner Shop").is_none());
+    // Swagger 2: host + basePath, the body as one parameter, a form.
+    let old = json!({"swagger": "2.0", "info": {"title": "Old"}, "host": "api.old.test", "basePath": "/v1/", "schemes": ["http", "https"],
+        "paths": {"/things": {"post": {"operationId": "add_thing", "parameters": [{"in": "body", "name": "b", "schema": {"type": "object", "properties": {"name": {"type": "string"}}}}]},
+                              "get": {"responses": {"200": {"schema": {"type": "array", "items": {}}}}}},
+                  "/login": {"post": {"summary": "Sign in.", "parameters": [{"in": "formData", "name": "user", "type": "string", "required": true}]}}}});
+    let a = crate::openapi::app_from(&old, "My old app", "").unwrap();
+    let o = a["ops"].as_array().unwrap();
+    assert_eq!((a["app"].as_str().unwrap(), o[0]["url"].as_str().unwrap(), o[0]["op"].as_str().unwrap()), ("My old app", "https://api.old.test/v1/things", "GET /things"));
+    assert_eq!((o[0]["items"].as_str().unwrap(), o[1]["op"].as_str().unwrap(), o[1]["body"]["name"].as_str().unwrap()), ("", "Add thing", "{name}"));
+    assert_eq!((o[2]["op"].as_str().unwrap(), o[2]["form"]["user"].as_str().unwrap()), ("Sign in", "{user}"));
+    assert!(crate::openapi::app_from(&json!({"info": {"title": "x"}}), "", "").unwrap_err().contains("not an API description"));
+}
+
+#[test]
+fn a_tool_server_becomes_an_app() {
+    let h = test_home("mcpapp");
+    let script = h.1.join("server.sh");
+    std::fs::write(
+        &script,
+        r#"while read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}';;
+    *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"add_numbers","description":"Adds two numbers.","inputSchema":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"},"note":{"type":"string"}},"required":["a","b"]}}]}}';;
+    *'"tools/call"'*'"a":2,"b":3}'*) echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"sum\": 5}"}]}}';;
+    *'"tools/call"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"wrong arguments"}]}}';;
+  esac
+done"#,
+    )
+    .unwrap();
+    crate::creds::save("Sums", "mcp", &json!({"program": SH, "args": script.to_string_lossy()})).unwrap();
+    let a = crate::openapi::add(&json!({"mcp": "Sums", "name": "Sums app"})).unwrap();
+    assert_eq!((a["app"].as_str().unwrap(), a["actions"].as_u64().unwrap()), ("Sums app", 1));
+    // Numbers typed as text reach the tool as numbers; the empty note is left out.
+    let w = wf(&[("start", "trigger.manual", json!({"data": {"x": 2}})), ("add", "app.call", json!({"app": "Sums app", "op": "Add numbers", "values": [{"name": "a", "value": "{{ $json.x }}"}, {"name": "b", "value": "3"}]}))], &["start>add"]);
+    let r = ok(w.clone(), vec![]);
+    assert_eq!(r[0]["result"]["sum"], 5);
+    // Held to what the workflow may touch: the tool server's program must be on the list.
+    let mut held = w;
+    held["settings"] = json!({"allow": {"on": true, "programs": []}});
+    assert!(go(held, vec![]).1.unwrap_err().contains("not allowed to run the program"));
+}
+
+#[test]
+fn an_app_starts_a_workflow_when_it_has_something_new() {
+    let _h = test_home("apptrigger");
+    let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let l2 = looks.clone();
+    let port = fake_service(move |_| {
+        let n = l2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ("application/json".into(), match n {
+            0 => "[{\"number\": 1, \"title\": \"old\"}]".into(),
+            1 => "[{\"number\": 3, \"title\": \"newest\"}, {\"number\": 2, \"title\": \"new\"}, {\"number\": 1, \"title\": \"old\"}]".into(),
+            _ => "[{\"number\": 3, \"title\": \"newest\"}]".to_string(),
+        })
+    });
+    crate::apps::save_own(&json!({"app": "Tracker", "connection": "none", "ops": [{"op": "List tickets", "method": "GET", "url": format!("http://127.0.0.1:{port}/tickets"), "fields": {"label": ""}, "items": "", "drop_empty": true, "query": {"label": "{label}"}}, {"op": "Close a ticket", "method": "POST", "url": format!("http://127.0.0.1:{port}/close"), "fields": {}}]})).unwrap();
+    let node = json!({"id": "t", "type": "trigger.app", "params": {"app": "Tracker", "op": "List tickets", "id": "number", "values": [{"name": "label", "value": "{{ $json.nothing }}"}]}});
+    let w = json!({"id": "w1", "name": "Tickets", "nodes": [node.clone()]});
+    // The first look only notes what is there; later looks give what was not seen, once.
+    assert!(crate::apps::new_in_app(&w, &node, "w1/t").unwrap().is_empty());
+    let fresh = crate::apps::new_in_app(&w, &node, "w1/t").unwrap();
+    assert_eq!(fresh.iter().map(|e| e["number"].as_i64().unwrap()).collect::<Vec<_>>(), [3, 2]);
+    assert!(crate::apps::new_in_app(&w, &node, "w1/t").unwrap().is_empty());
+    // Only lists can be looked at, and the workflow's own list of hosts holds here too.
+    let mut bad = node.clone();
+    bad["params"]["op"] = json!("Close a ticket");
+    assert!(crate::apps::new_in_app(&w, &bad, "w1/x").unwrap_err().contains("does not give a list"));
+    let held = json!({"id": "w1", "settings": {"allow": {"on": true, "hosts": ["example.com"]}}});
+    assert!(crate::apps::new_in_app(&held, &node, "w1/t").unwrap_err().contains("not allowed to reach 127.0.0.1"));
+    // The start step offers only apps with a list, and only their lists.
+    let p = crate::apps::params(true);
+    assert_eq!(p[1]["options_by"]["Tracker"], json!(["List tickets"]));
+    assert!(p[1]["options_by"]["ntfy"].is_null());
+    // What a workflow needs: an app's fixed address is a host.
+    let needs = crate::perms::needs(&json!({"nodes": [{"type": "app.call", "params": {"app": "GitHub", "op": "Create an issue"}}]}));
+    assert_eq!(needs["hosts"], json!(["api.github.com"]));
 }
