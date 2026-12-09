@@ -156,6 +156,11 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - **n8n import knows about 100 more steps**: n8n's app steps (Gmail, Google Sheets, Notion, Airtable, HubSpot, Jira and the rest) come across as "Use an app" with their details, and n8n's app triggers as "When an app has something new". The remark on each says what to check.
 - An action may now carry `query` (details that go in the address when filled in), `types` (details sent as a number, yes/no, list or object), `drop_empty` (details left empty are not sent), `about` and, for a list, `id`.
 
+## What 0.7.1 added: app actions are standard steps
+
+- **Every app action is a step in the step list.** Type an app's name ("slack", "notion") or what you want done ("send email") in "Find a step..." and pick the action. It lands on the canvas with its app, action and details filled in. App starts are there too ("When GitHub has something new").
+- No other workflow program is needed or used. A workflow file saved from n8n still opens: it is turned into a Joy Flow workflow made of these standard steps.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

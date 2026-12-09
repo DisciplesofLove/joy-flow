@@ -212,13 +212,24 @@ function drawPalette(){const q=$("#find").value.toLowerCase(),box=$("#kinds");bo
   if(q&&cur){const hits=cur.nodes.filter(n=>(n.name+" "+JSON.stringify(n.params)).toLowerCase().includes(q));if(hits.length){box.append(el("div","grp","On the canvas"));for(const n of hits){const d=el("div","kind",`<b style="background:${COL[kmap[n.type].group]||"#888"}"></b><span>${esc(n.name)}</span>`);d.onclick=()=>{sel=n.id;tab="settings";draw();reveal(n)};box.append(d)}}}
   for(const k of kinds){if(q&&!(k.label+k.about+k.group).toLowerCase().includes(q))continue;
     if(k.group!=g){g=k.group;box.append(el("div","grp",esc(g)))}
-    const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(k.label)}</span>`);d.title=k.about;d.onclick=()=>addNode(k);box.append(d)}}
+    const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(k.label)}</span>`);d.title=k.about;d.onclick=()=>addNode(k);box.append(d)}
+  appSteps(q,box)}
+// Every app's actions are standard steps: find "slack" or "send email" and pick one.
+function appSteps(q,box){const call=kmap["app.call"],watch=kmap["trigger.app"];if(!call)return;
+  const by=k=>(k&&k.params.find(f=>f.name=="op")||{}).options_by||{};const acts=by(call),news=by(watch);const apps=Object.keys(acts);
+  if(!q){box.append(el("div","grp","All apps"));const d=el("div","kind",`<b style="background:${COL[call.group]||"#888"}"></b><span>${apps.length} apps: type a name above</span>`);d.title="Every app's actions are steps. Type an app's name (Slack, Gmail, Notion...) or what you want done.";d.onclick=()=>$("#find").focus();box.append(d);return}
+  const rows=[];const words=q.split(/\s+/).filter(x=>x);const hit=t=>words.every(w=>t.toLowerCase().includes(w));
+  for(const a of apps){for(const o of acts[a])if(hit(a+" "+o))rows.push([call,a,o,a+": "+o]);for(const o of news[a]||[])if(hit(a+" new "+o)||hit("when "+a))rows.push([watch,a,o,"When "+a+" has something new: "+o])}
+  if(!rows.length)return;box.append(el("div","grp","App steps"));
+  for(const [k,a,o,label] of rows.slice(0,80)){const d=el("div","kind",`<b style="background:${COL[k.group]||"#888"}"></b><span>${esc(label)}</span>`);d.title=((k.params.find(f=>f.name=="values")||{}).help_by||{})[a+"/"+o]||label;
+    d.onclick=()=>addNode(k,{name:k==call?label:a+" has something new",params:{app:a,op:o,values:JSON.parse(JSON.stringify(((k.params.find(f=>f.name=="values")||{}).defaults_by||{})[a+"/"+o]||[]))}});box.append(d)}
+  if(rows.length>80)box.append(el("div","grp",(rows.length-80)+" more: type more of the name"))}
 function defaults(k){const p={};for(const f of k.params)p[f.name]=JSON.parse(JSON.stringify(f.default??""));return p}
-function addNode(k){if(!cur)return;const c=$("#canvas").getBoundingClientRect();let x=(c.width/2-view.x)/view.z-105,y=(c.height/2-view.y)/view.z-30;
+function addNode(k,preset){if(!cur)return;const c=$("#canvas").getBoundingClientRect();let x=(c.width/2-view.x)/view.z-105,y=(c.height/2-view.y)/view.z-30;
   const s=cur.nodes.find(n=>n.id==sel);if(s){x=s.pos[0]+270;y=s.pos[1]}
   while(cur.nodes.some(n=>Math.abs(n.pos[0]-x)<40&&Math.abs(n.pos[1]-y)<40))y+=90;
-  let name=k.label,i=2;while(cur.nodes.some(n=>n.name==name))name=k.label+" "+i++;
-  const n={id:uid(),type:k.type,name,params:defaults(k),pos:[Math.round(x),Math.round(y)]};cur.nodes.push(n);
+  const base=preset&&preset.name||k.label;let name=base,i=2;while(cur.nodes.some(n=>n.name==name))name=base+" "+i++;
+  const n={id:uid(),type:k.type,name,params:Object.assign(defaults(k),preset&&preset.params||{}),pos:[Math.round(x),Math.round(y)]};cur.nodes.push(n);
   if(s&&k.inputs.length&&kmap[s.type].outputs.length){const out=kmap[s.type].outputs[0];if(!cur.edges.some(e=>e.from==s.id&&e.out==out))cur.edges.push({from:s.id,out,to:n.id,in:k.inputs[0]})}
   sel=n.id;tab="settings";touch();draw();reveal(n)}
 function reveal(n){const c=$("#canvas").getBoundingClientRect();const x=n.pos[0]*view.z+view.x,y=n.pos[1]*view.z+view.y,w=230*view.z,h=110*view.z;
