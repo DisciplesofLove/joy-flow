@@ -34,6 +34,9 @@ Settings from the environment: `JOYFLOW_PORT` (default 5670), `JOYFLOW_HOME` (de
 listen on, default `127.0.0.1`). A host can set limits (none by default):
 `JOYFLOW_MAX_WORKFLOWS` (most saved), `JOYFLOW_MAX_ACTIVE` (most switched on) and
 `JOYFLOW_TRIGGERS_OFF` (start steps, comma-separated, a switched-on workflow may not use).
+`JOYFLOW_CATCH_UP=1` makes every schedule that was due while Joy Flow was off run once
+at start, as if each had "run once when it is back" ticked (for a host that is switched
+off between jobs and started for them).
 
 Built programs for Linux (static musl), Windows and macOS are attached to each tagged
 release (`v0.4.1` and on) with a `SHA256SUMS.txt`; `.github/workflows/release.yml` builds

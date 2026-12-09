@@ -200,6 +200,11 @@ pub fn changes(old: &Snapshot, new: &Snapshot, events: &str) -> Vec<Value> {
     out
 }
 
+/// Whether `JOYFLOW_CATCH_UP` asks for every schedule to catch up.
+pub fn catch_up_from(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1" | "true" | "yes" | "on"))
+}
+
 pub fn run_forever() -> ! {
     let mut state = store::state();
     if !state["fired"].is_object() {
@@ -212,6 +217,11 @@ pub fn run_forever() -> ! {
     let mut mail: HashMap<String, Instant> = HashMap::new();
     let mut first = true;
     let mut complained: HashMap<String, String> = HashMap::new();
+    // JOYFLOW_CATCH_UP=1: every schedule that was due while this was off runs
+    // once at start, as if each had "run once when it is back" ticked. For a
+    // host that is switched off between jobs and started for them (a cloud
+    // workspace that sleeps), where being a little late must not mean never.
+    let catch_up_all = catch_up_from(std::env::var("JOYFLOW_CATCH_UP").ok().as_deref());
     let seen = state["seen"].as_i64();
     let mut seen_saved = Instant::now();
     loop {
@@ -232,7 +242,7 @@ pub fn run_forever() -> ! {
                     "trigger.schedule" => {
                         let mut last = state["fired"][&key].as_i64();
                         let before = last;
-                        if first && node["params"]["catch_up"] == true {
+                        if first && (node["params"]["catch_up"] == true || catch_up_all) {
                             // The computer was off when this was due: once, now.
                             if let Some(was) = seen.and_then(|s| missed(node, s, now)).filter(|was| last.map(|l| l < *was).unwrap_or(true)) {
                                 fire(w, node, "schedule", vec![json!({"time": clock::iso(now), "local": clock::format(now, "%Y-%m-%d %H:%M:%S"), "missed": true, "was_due": clock::iso(was)})]);

@@ -615,6 +615,9 @@ fn missed_schedules_forms_and_history() {
     // Off for a quarter of an hour after it ran: nothing missed.
     assert_eq!(crate::sched::missed(&daily, t("2026-12-01T14:45:00Z"), t("2026-12-01T15:00:00Z")), None);
     assert_eq!(crate::sched::missed(&json!({"params": {"mode": "every", "every": 5}}), 0, t("2026-12-01T15:00:00Z")), None);
+    // A host can ask for every schedule to catch up (JOYFLOW_CATCH_UP).
+    assert!(crate::sched::catch_up_from(Some("1")) && crate::sched::catch_up_from(Some(" on ")));
+    assert!(!crate::sched::catch_up_from(None) && !crate::sched::catch_up_from(Some("0")) && !crate::sched::catch_up_from(Some("")));
     std::env::remove_var("JOYFLOW_UTC_OFFSET");
 
     let f = crate::http::form_fields("name: Your name *\nemail: Email (email)\nsize: Size (pick: S, M, L)\nnews: Send me news (yes)\nwhy: Why (really)?");
