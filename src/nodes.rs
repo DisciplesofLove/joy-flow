@@ -94,6 +94,9 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "url", "label": "Feed address", "kind": "text", "default": "https://example.com/feed.xml"},
                 {"name": "every", "label": "Look every (minutes)", "kind": "number", "default": 15}])),
             k("trigger.app", "When an app has something new", "Start", "Looks at an app's list (new issues, rows, orders, messages...) every few minutes and starts once for each entry it has not seen before. The first look only notes what is there.", NONE, M, crate::apps::params(true)),
+            k("trigger.joycreate", "When something happens in JoyCreate", "Start", "Starts when JoyCreate, running beside Joy Flow, says something happened: a new email, a new CRM lead, a help desk ticket, a meeting about to start, a sale, a form sent on one of your sites. The entry has event, summary, at and the details (for example from, subject, name, email, title, amount).", NONE, M, json!([
+                {"name": "event", "label": "What happens", "kind": "choice", "options": crate::engine::EVENTS.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "default": "crm:lead", "help": crate::engine::EVENTS.iter().map(|(k, l)| format!("{k}: {l}")).collect::<Vec<_>>().join(". ")},
+                {"name": "only_if", "label": "Only if it mentions", "kind": "text", "default": "", "help": "Empty = every time. Otherwise only when the summary or a detail has this text."}])),
             k("trigger.start", "When the computer starts", "Start", "Starts once each time Joy Flow starts (at sign-in).", NONE, M, json!([])),
             k("trigger.error", "When a workflow fails", "Start", "Starts when another workflow ends with an error, with what went wrong.", NONE, M, json!([
                 {"name": "workflow", "label": "Only this workflow (name or id)", "kind": "text", "default": "", "help": "Empty = any workflow."}])),
