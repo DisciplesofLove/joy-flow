@@ -193,7 +193,7 @@ pub fn changes(old: &Snapshot, new: &Snapshot, events: &str) -> Vec<Value> {
             _ => {}
         }
     }
-    if events == "removed" {
+    if events.contains("removed") {
         out.extend(old.keys().filter(|k| !new.contains_key(*k)).map(|k| item("removed", k, 0)));
     }
     out.sort_by_key(|i| i["path"].as_str().unwrap_or("").to_string());
@@ -285,6 +285,15 @@ pub fn run_forever() -> ! {
                         }
                     }
                     "trigger.watch" => {
+                        if p(node, "what", "").starts_with("a command") {
+                            let line = p(node, "command", "");
+                            if let Err(e) = crate::perms::program_wf(w, line.split_whitespace().next().unwrap_or("")) {
+                                if complained.insert(key.clone(), e.clone()).as_ref() != Some(&e) {
+                                    eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]);
+                                }
+                                continue;
+                            }
+                        }
                         let every = p(node, "every", "5").parse::<f64>().unwrap_or(5.0).max(1.0);
                         match watched.get_mut(&key) {
                             None => {
@@ -307,7 +316,7 @@ pub fn run_forever() -> ! {
                         if mail.get(&key).map(|t| t.elapsed().as_secs_f64() >= every).unwrap_or(true) {
                             mail.insert(key.clone(), Instant::now());
                             let (w, node) = (w.clone(), node.clone());
-                            std::thread::spawn(move || match new_entries(&node, &key) {
+                            std::thread::spawn(move || match crate::perms::net_wf(&w, &p(&node, "url", "")).and_then(|_| new_entries(&node, &key)) {
                                 // One run per entry, oldest first.
                                 Ok(items) => {
                                     for item in items.into_iter().rev() {
