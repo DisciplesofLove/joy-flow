@@ -78,7 +78,7 @@ pub fn program_wf(wf: &Value, program: &str) -> Result<(), String> {
 
 pub fn host_of(url: &str) -> String {
     let rest = url.split("://").nth(1).unwrap_or(url);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
     let host = host.rsplit('@').next().unwrap_or(host);
     host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host).to_lowercase()
 }

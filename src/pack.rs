@@ -94,6 +94,12 @@ pub fn open(pkg: &Value) -> Result<(Value, Value), String> {
     let (k, s) = (unb64(&key).ok_or("the package's key can't be read")?, unb64(&sig).ok_or("the package's signature can't be read")?);
     UnparsedPublicKey::new(&ED25519, &k).verify(body.as_bytes(), &s).map_err(|_| "This package was changed after it was signed, or its signature is not its own. It was not brought in.".to_string())?;
     let mut w: Value = serde_json::from_str(body).map_err(|e| format!("the package's workflow can't be read: {e}"))?;
+    // What pack() strips, a hand-made package may still carry: it never takes an id or starts on its own.
+    let o = w.as_object_mut().ok_or("the package's workflow can't be read")?;
+    for k in ["id", "created", "updated"] {
+        o.remove(k);
+    }
+    o.insert("active".into(), json!(false));
     let known = people()["trusted"][&key].as_str().map(String::from);
     let mine = who().map(|m| m["key"] == key.as_str()).unwrap_or(false);
     // The name a package gives itself proves nothing; a known key's saved name does.

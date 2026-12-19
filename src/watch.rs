@@ -64,8 +64,8 @@ pub fn look(node: &Value) -> Value {
         // The system keeps the first 15 letters of a program's name.
         json!(!name.is_empty() && programs().iter().any(|c| *c == name || (c.len() == 15 && name.starts_with(c.as_str()))))
     } else if what.starts_with("a file") {
-        match std::fs::read(crate::nodes::path(&p(node, "path"))) {
-            Ok(b) => json!(String::from_utf8_lossy(&b[..b.len().min(1 << 20)])),
+        match std::fs::File::open(crate::nodes::path(&p(node, "path"))).and_then(|f| { let mut b = Vec::new(); std::io::Read::read_to_end(&mut std::io::Read::take(f, 1 << 20), &mut b).map(|_| b) }) {
+            Ok(b) => json!(String::from_utf8_lossy(&b)),
             Err(_) => Value::Null,
         }
     } else if what.starts_with("a command") {
@@ -112,7 +112,7 @@ pub fn happened(node: &Value, old: &Value, new: &Value) -> Vec<Value> {
         let (from, to) = (old.as_u64().unwrap_or(0), new.as_u64().unwrap_or(0));
         if to > from {
             let all = std::fs::read(sys("/tmp/topbar/events")).unwrap_or_default();
-            let fresh = String::from_utf8_lossy(all.get(from as usize..).unwrap_or(&[])).to_string();
+            let fresh = String::from_utf8_lossy(all.get(from as usize..(to as usize).min(all.len())).unwrap_or(&[])).to_string();
             let about = p(node, "containing").to_lowercase();
             for l in fresh.lines().filter(|l| about.is_empty() || l.to_lowercase().contains(&about)) {
                 let mut parts = l.splitn(4, '\t');
