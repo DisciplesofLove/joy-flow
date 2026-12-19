@@ -214,6 +214,7 @@ pub fn run_forever() -> ! {
     let mut loaded = Instant::now() - Duration::from_secs(60);
     let mut folders: HashMap<String, (Instant, Snapshot)> = HashMap::new();
     let mut watched: HashMap<String, (Instant, Value)> = HashMap::new();
+    let mut watched_params: HashMap<String, Value> = HashMap::new();
     let mut mail: HashMap<String, Instant> = HashMap::new();
     let mut first = true;
     let mut complained: HashMap<String, String> = HashMap::new();
@@ -268,6 +269,8 @@ pub fn run_forever() -> ! {
                     "trigger.files" => {
                         let every = p(node, "every", "10").parse::<f64>().unwrap_or(10.0).max(1.0);
                         let (folder, pattern, events) = (p(node, "folder", ""), p(node, "pattern", ""), p(node, "events", "added or changed"));
+                        // A changed folder or pattern starts over with a fresh first look.
+                        let key = format!("{key}\n{folder}\n{pattern}");
                         match folders.get_mut(&key) {
                             None => {
                                 folders.insert(key, (Instant::now(), look(&folder, &pattern)));
@@ -295,6 +298,11 @@ pub fn run_forever() -> ! {
                             }
                         }
                         let every = p(node, "every", "5").parse::<f64>().unwrap_or(5.0).max(1.0);
+                        if watched_params.get(&key) != Some(&node["params"]) {
+                            // New settings: take a fresh first look rather than compare against the old target.
+                            watched.remove(&key);
+                            watched_params.insert(key.clone(), node["params"].clone());
+                        }
                         match watched.get_mut(&key) {
                             None => {
                                 watched.insert(key, (Instant::now(), crate::watch::look(node)));

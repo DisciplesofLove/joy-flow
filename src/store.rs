@@ -125,6 +125,9 @@ pub fn save_workflow(mut w: Value) -> Result<Value, String> {
     }
     let mut seen = std::collections::HashSet::new();
     for n in w["nodes"].as_array_mut().unwrap() {
+        if !n.is_object() {
+            return Err("each step of a workflow must be an object".into());
+        }
         if n["id"].as_str().map(|i| i.is_empty()).unwrap_or(true) {
             n["id"] = json!(new_id("n"));
         }
@@ -203,6 +206,7 @@ pub fn old_version(id: &str, version: &str) -> Option<Value> {
 pub fn delete_workflow(id: &str) -> bool {
     safe_id(id) && {
         fs::remove_dir_all(home().join("runs").join(id)).ok();
+        fs::remove_dir_all(home().join("history").join(id)).ok();
         fs::remove_file(workflow_path(id)).is_ok()
     }
 }
