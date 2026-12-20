@@ -175,6 +175,9 @@ pub fn needs(wf: &Value) -> Value {
         if t == "git.run" {
             add(&mut programs, "git".into());
         }
+        if t == "trigger.watch" && s("what").starts_with("a command") {
+            add(&mut programs, s("command").split_whitespace().next().unwrap_or("").to_string());
+        }
         if t == "mcp.call" {
             add(&mut programs, s("program"));
         }

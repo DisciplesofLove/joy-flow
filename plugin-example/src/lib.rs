@@ -36,6 +36,7 @@ pub extern "C" fn run(ptr: u32, len: u32) -> u64 {
     let input = unsafe { Vec::from_raw_parts(ptr as *mut u8, len as usize, len as usize) };
     let Ok(v) = serde_json::from_slice::<Value>(&input) else { return give(json!({"error": "the data could not be read"})) };
     let field = v["settings"]["field"].as_str().unwrap_or("text").to_string();
+    if field == "words" { return give(json!({"error": "the field can't be 'words': the word count is written there"})) }
     if v["settings"]["spin"] == true {
         // For the engine's own test: a plug-in that never ends must be stopped.
         loop {

@@ -87,11 +87,13 @@ impl Db {
         start.extend(body);
         line.send(&start)?;
         let mut scram: Option<(String, String)> = None;
+        let (mut server_sig, mut proven): (Option<Vec<u8>>, bool) = (None, false);
         loop {
             let (kind, b) = read(&mut line)?;
             match kind {
                 b'E' => return Err(format!("the database refused the sign-in: {}", error(&b))),
                 b'R' => match u32::from_be_bytes([b[0], b[1], b[2], b[3]]) {
+                    0 if scram.is_some() && !proven => return Err("the database did not prove it knows the password; refusing it".into()),
                     0 => {}
                     3 => {
                         if !line.is_tls() && !crate::net::local(&host) {
@@ -129,10 +131,18 @@ impl Db {
                         let without_proof = format!("c=biws,r={r}");
                         let auth = format!("{first},{server},{without_proof}");
                         let sig = hmac(stored.as_ref(), auth.as_bytes());
+                        server_sig = Some(hmac(&hmac(&salted, b"Server Key"), auth.as_bytes()));
                         let proof: Vec<u8> = client_key.iter().zip(sig.iter()).map(|(a, b)| a ^ b).collect();
                         line.send(&msg(b'p', format!("{without_proof},p={}", expr::b64(&proof)).as_bytes()))?;
                     }
-                    12 => {}
+                    12 => {
+                        let server = String::from_utf8_lossy(&b[4..]).to_string();
+                        let v = server.split(',').find_map(|p| p.strip_prefix("v=")).and_then(|s| expr::unb64(s.trim()));
+                        if v.is_none() || v != server_sig.take() {
+                            return Err("the database's sign-in answer does not match (it may not be the database it says it is)".into());
+                        }
+                        proven = true;
+                    }
                     5 => return Err("the database uses the old MD5 password scheme, which Joy Flow doesn't speak; switch the user to scram-sha-256".into()),
                     o => return Err(format!("the database wants a sign-in method Joy Flow doesn't speak ({o})")),
                 },

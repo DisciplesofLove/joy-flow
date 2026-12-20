@@ -142,6 +142,11 @@ fn base(spec: &Value, from: &str) -> String {
         }
         return url.trim_end_matches('/').to_string();
     }
+    if spec["openapi"].is_string() && !from.is_empty() {
+        // OpenAPI 3 without servers means "/" on the host the description came from.
+        let origin_end = from.find("://").map(|i| from[i + 3..].find('/').map(|j| i + 3 + j).unwrap_or(from.len())).unwrap_or(0);
+        return from[..origin_end].to_string();
+    }
     if let Some(host) = spec["host"].as_str() {
         let scheme = spec["schemes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).find(|s| *s == "https").or(spec["schemes"][0].as_str()).unwrap_or("https");
         return format!("{scheme}://{host}{}", text(&spec["basePath"]).trim_end_matches('/'));
