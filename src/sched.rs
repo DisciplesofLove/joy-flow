@@ -185,7 +185,7 @@ fn look(folder: &str, pattern: &str) -> Snapshot {
 /// What changed between two looks at a folder, as items.
 pub fn changes(old: &Snapshot, new: &Snapshot, events: &str) -> Vec<Value> {
     let mut out = Vec::new();
-    let item = |event: &str, path: &str, size: u64| json!({"event": event, "path": path, "name": path.rsplit('/').next().unwrap_or(path), "size": size});
+    let item = |event: &str, path: &str, size: u64| json!({"event": event, "path": path, "name": std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string()), "size": size});
     for (path, (t, size)) in new {
         match old.get(path) {
             None if events.contains("added") => out.push(item("added", path, *size)),

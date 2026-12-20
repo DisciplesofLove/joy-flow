@@ -76,6 +76,9 @@ pub fn pack(wf: &Value) -> Result<Value, String> {
             o.remove("pinned");
         }
     }
+    if !w["settings"].is_object() {
+        w["settings"] = json!({});
+    }
     // What the workflow needs to touch travels with it, so the receiver can see it before running.
     if w["settings"]["allow"]["on"] != true {
         w["settings"]["allow"] = crate::perms::needs(&w);
@@ -100,6 +103,9 @@ pub fn open(pkg: &Value) -> Result<(Value, Value), String> {
         o.remove(k);
     }
     o.insert("active".into(), json!(false));
+    if !matches!(o.get("settings"), None | Some(Value::Null) | Some(Value::Object(_))) {
+        o.insert("settings".into(), json!({}));
+    }
     let known = people()["trusted"][&key].as_str().map(String::from);
     let mine = who().map(|m| m["key"] == key.as_str()).unwrap_or(false);
     // The name a package gives itself proves nothing; a known key's saved name does.
