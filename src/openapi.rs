@@ -151,6 +151,13 @@ fn base(spec: &Value, from: &str) -> String {
         let scheme = spec["schemes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).find(|s| *s == "https").or(spec["schemes"][0].as_str()).unwrap_or("https");
         return format!("{scheme}://{host}{}", text(&spec["basePath"]).trim_end_matches('/'));
     }
+    if spec["swagger"].is_string() {
+        // Swagger 2 without a host: the service is on the host (and scheme) the description came from.
+        if let Some(i) = from.find("://").map(|i| i + 3) {
+            let end = from[i..].find(['/', '?', '#']).map(|j| i + j).unwrap_or(from.len());
+            return format!("{}{}", &from[..end], text(&spec["basePath"]).trim_end_matches('/'));
+        }
+    }
     String::new()
 }
 

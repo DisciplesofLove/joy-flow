@@ -297,6 +297,23 @@ pub fn run_forever() -> ! {
                                 continue;
                             }
                         }
+                        if p(node, "what", "").starts_with("a file") && w["settings"]["allow"]["on"] == true {
+                            // The allow-list's folders hold for the file a watch reads, as for a file step.
+                            let target = nodes::path(&p(node, "path", ""));
+                            let folders: Vec<String> = match &w["settings"]["allow"]["folders"] {
+                                Value::Array(v) => v.iter().map(crate::expr::text).collect(),
+                                Value::String(s) => s.lines().map(String::from).collect(),
+                                _ => vec![],
+                            };
+                            let inside = !target.components().any(|c| c == std::path::Component::ParentDir) && !target.starts_with(store::home()) && folders.iter().map(|f| f.trim().trim_end_matches(" (read only)").trim()).any(|f| !f.is_empty() && target.starts_with(nodes::path(f)));
+                            if !inside {
+                                let e = format!("this workflow is not allowed to read {} (see Settings, What this workflow may touch)", target.display());
+                                if complained.insert(key.clone(), e.clone()).as_ref() != Some(&e) {
+                                    eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]);
+                                }
+                                continue;
+                            }
+                        }
                         let every = p(node, "every", "5").parse::<f64>().unwrap_or(5.0).max(1.0);
                         if watched_params.get(&key) != Some(&node["params"]) {
                             // New settings: take a fresh first look rather than compare against the old target.

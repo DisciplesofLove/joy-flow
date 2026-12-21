@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 
 fn key() -> Result<Ed25519KeyPair, String> {
     let file = store::home().join("signing.key");
-    if let Some(bytes) = std::fs::read_to_string(&file).ok().and_then(|t| unb64(t.trim())) {
+    if file.exists() {
+        let bytes = std::fs::read_to_string(&file).ok().and_then(|t| unb64(t.trim())).ok_or("this computer's signing key can't be read (signing.key in Joy Flow's folder)")?;
         return Ed25519KeyPair::from_pkcs8(&bytes).map_err(|_| "this computer's signing key can't be read (signing.key in Joy Flow's folder)".to_string());
     }
     let made = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| "a signing key could not be made")?;
