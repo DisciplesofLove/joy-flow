@@ -181,6 +181,13 @@ pub fn needs(wf: &Value) -> Value {
         if t == "mcp.call" {
             add(&mut programs, s("program"));
         }
+        // A file watch reads that file's contents.
+        if t == "trigger.watch" && s("what").starts_with("a file") {
+            add(&mut folders, dir(s("path")));
+        }
+        if t == "ai.agent" {
+            add(&mut folders, s("folder"));
+        }
         ai |= t.starts_with("ai.");
     }
     let joycreate = wf["nodes"].as_array().into_iter().flatten().any(|n| n["type"] == "joy.tool" || (n["type"] == "ai.agent" && !crate::docs::folders_of(&n["params"]["joycreate"]).is_empty()) || n["params"].to_string().contains("$secret"));
