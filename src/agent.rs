@@ -53,7 +53,7 @@ fn lines(v: &Value) -> Vec<String> {
 }
 
 pub fn run(c: &mut Ctx) -> Result<Ports, String> {
-    let cred = c.credential("credential")?;
+    let cred = c.ai_credential()?;
     let folder = c.text("folder", 0)?;
     let mut tools: Vec<Tool> = Vec::new();
     for server in lines(&c.raw("servers")) {
