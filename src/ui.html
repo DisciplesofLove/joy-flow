@@ -193,7 +193,8 @@ async function boot(){
 }
 function drawList(){const q=($("#wfind").value||"").toLowerCase();const box=$("#wfs");box.innerHTML="";$("#wfind").parentNode.style.display=wfs.length>6||q?"block":"none";
   for(const w of wfs){if(q&&!w.name.toLowerCase().includes(q))continue;const d=el("div","wf"+(cur&&cur.id==w.id?" sel":""),`<i class="dot ${w.active?"on":""}"></i><span class="nm">${esc(w.name)}</span>`);d.onclick=()=>openWf(w.id);box.append(d)}}
-async function status(){try{const s=await api("GET","status");$("#stat").textContent=s.going.length?s.going.length+" running now":"Engine ready, up to "+s.max_runs+" runs at once";$("#apc").innerHTML=s.approvals?`<span class="count">${s.approvals}</span>`:""}catch(e){$("#stat").textContent="Engine not answering"}}
+let defaultAi=null;
+async function status(){try{const s=await api("GET","status");defaultAi=s.default_ai||null;$("#stat").textContent=s.going.length?s.going.length+" running now":"Engine ready, up to "+s.max_runs+" runs at once";$("#apc").innerHTML=s.approvals?`<span class="count">${s.approvals}</span>`:""}catch(e){$("#stat").textContent="Engine not answering"}}
 async function loadList(){wfs=await api("GET","workflows");drawList()}
 async function leave(){if(dirty&&cur&&confirmSave()){await save()}}
 function confirmSave(){return true}
@@ -419,7 +420,7 @@ async function describe(change){if(change&&!cur)return;await loadCreds();const a
   modal(`<h3 style="margin-top:0">${change?"Change '"+esc(cur.name)+"' with words":"Describe the workflow you want"}</h3><div class="help">${change?"Say what should be different. Steps you don't mention stay.":"Say what should happen and when, in your own words. The AI draws the steps; you look them over before anything runs."}</div>
   <textarea id="dt" style="min-height:110px;margin-top:10px;font-family:inherit;font-size:14px" placeholder="${change?"For example: also save the result to ~/log.txt":"For example: every morning at 7 get the weather and notify me"}"></textarea>
   ${change?"":`<div class="help" style="margin-top:8px">Ideas (click one):</div>${EXAMPLES.map((e,i)=>`<div class="kind" data-ex="${i}"><b style="background:var(--ai)"></b><span>${esc(e)}</span></div>`).join("")}`}
-  <label class="f">AI to use</label><select id="da"><option value="">This computer (Joy Engine, private)</option>${ais.map(c=>`<option>${esc(c.name)}</option>`).join("")}</select>
+  <label class="f">AI to use</label><select id="da"><option value="">${esc(defaultAi?defaultAi+" (the default here)":"This computer (Joy Engine, private)")}</option>${ais.filter(c=>c.name!=defaultAi).map(c=>`<option>${esc(c.name)}</option>`).join("")}</select>
   <div id="ds" class="help" style="margin-top:8px"></div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button><button class="primary" id="dg">&#10024; Build it</button></div>`);
   document.querySelectorAll("#mbody [data-ex]").forEach(d=>d.onclick=()=>$("#dt").value=EXAMPLES[+d.dataset.ex]);$("#dt").focus();
   $("#dg").onclick=async()=>{const text=$("#dt").value.trim();if(!text)return;const b=$("#dg");b.disabled=true;const t0=Date.now();const tick=setInterval(()=>{$("#ds").style.color="";$("#ds").textContent="Thinking... "+Math.round((Date.now()-t0)/1000)+" s (a model on this computer can take a minute or two)"},500);

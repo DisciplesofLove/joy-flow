@@ -451,6 +451,27 @@ impl Ctx<'_> {
         }
         Ok(Some(auth))
     }
+
+    /// The AI connection for an AI step: the one picked on the step, else, when the
+    /// step names no address of its own either, the workflow-wide default
+    /// (`ai_connection` in the variables, which JoyCreate Cloud sets to Joy AI
+    /// credits), else none, which means Joy Engine on this computer.
+    pub fn ai_credential(&mut self) -> Result<Option<crate::creds::Auth>, String> {
+        if let Some(a) = self.credential("credential")? {
+            return Ok(Some(a));
+        }
+        if !text(&self.raw("url")).trim().is_empty() {
+            return Ok(None);
+        }
+        let Some(name) = default_ai() else { return Ok(None) };
+        let auth = crate::creds::auth(&name)?;
+        for v in &auth.secrets {
+            if !self.exec.secrets.contains(v) {
+                self.exec.secrets.push(v.clone());
+            }
+        }
+        Ok(Some(auth))
+    }
 }
 
 fn main(items: Items) -> Ports {
@@ -1550,6 +1571,14 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
     Ok(main(done))
 }
 
+/// The connection AI steps use when they pick none: `ai_connection` in the
+/// variables ("" or "local" mean Joy Engine on this computer).
+pub fn default_ai() -> Option<String> {
+    let vars = crate::store::variables();
+    let name = vars["ai_connection"].as_str().unwrap_or("").trim().to_string();
+    (!name.is_empty() && name != "local").then_some(name)
+}
+
 /// Where Joy Engine listens: the address in /etc/joy-engine, else this computer.
 pub fn engine_url() -> String {
     if let Ok(u) = std::env::var("JOY_ENGINE_URL") {
@@ -1670,7 +1699,7 @@ pub fn json_in(answer: &str) -> Result<Value, String> {
 
 fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
     let ty = c.node["type"].as_str().unwrap_or("").to_string();
-    let cred = c.credential("credential")?;
+    let cred = c.ai_credential()?;
     let mut jobs = Vec::new();
     let once = ty == "ai.ask" && truthy(&c.raw("once"));
     for i in 0..if once { c.items().len().min(1) } else { c.items().len() } {

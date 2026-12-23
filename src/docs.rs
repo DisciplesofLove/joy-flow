@@ -282,7 +282,7 @@ pub fn folders_of(v: &Value) -> Vec<String> {
 
 /// The "Search documents" step.
 pub fn run(c: &mut Ctx) -> Result<Ports, String> {
-    let cred = c.credential("credential")?;
+    let cred = c.ai_credential()?;
     let folders = folders_of(&c.raw("folders"));
     if folders.is_empty() {
         return Err("name at least one folder to search (or @offline-docs for JoyCreate's Offline Docs)".into());

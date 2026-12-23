@@ -215,7 +215,7 @@ fn api(req: &Req) -> Api {
     let parts: Vec<&str> = req.path.trim_start_matches("/api/").split('/').filter(|p| !p.is_empty()).collect();
     let m = req.method.as_str();
     match (m, parts.as_slice()) {
-        ("GET", ["status"]) => Ok((200, json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "home": store::home().to_string_lossy(), "max_runs": engine::max_runs(), "going": engine::going().into_iter().map(|(r, w)| json!({"run": r, "workflow": w})).collect::<Vec<_>>(), "engine": nodes::engine_url(), "time": crate::clock::iso(crate::clock::now_ms()), "approvals": std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).filter(|a| a["status"] == "waiting").count()}))),
+        ("GET", ["status"]) => Ok((200, json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "home": store::home().to_string_lossy(), "max_runs": engine::max_runs(), "going": engine::going().into_iter().map(|(r, w)| json!({"run": r, "workflow": w})).collect::<Vec<_>>(), "engine": nodes::engine_url(), "default_ai": nodes::default_ai(), "time": crate::clock::iso(crate::clock::now_ms()), "approvals": std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).filter(|a| a["status"] == "waiting").count()}))),
         ("GET", ["node-types"]) => Ok((200, nodes::catalog())),
         // JoyCreate, running beside Joy Flow, says something happened.
         ("POST", ["events"]) => {

@@ -1640,3 +1640,28 @@ fn an_app_starts_a_workflow_when_it_has_something_new() {
     let needs = crate::perms::needs(&json!({"nodes": [{"type": "app.call", "params": {"app": "GitHub", "op": "Create an issue"}}]}));
     assert_eq!(needs["hosts"], json!(["api.github.com"]));
 }
+
+#[test]
+fn ai_steps_with_no_ai_picked_use_the_default_connection() {
+    let _h = test_home("defaultai");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = seen.clone();
+    let port = fake_service(move |req| {
+        s.lock().unwrap().push(req.to_string());
+        ("application/json".into(), json!({"model": "joy", "choices": [{"message": {"content": "From the default."}}], "usage": {"total_tokens": 3}}).to_string())
+    });
+    crate::creds::save("Joy AI credits", "ai", &json!({"url": format!("http://127.0.0.1:{port}/_ai/v1"), "model": "joy-model", "token": "ws.k3y"})).unwrap();
+    store::write_json(&store::home().join("variables.json"), &json!({"ai_connection": "Joy AI credits"})).unwrap();
+    assert_eq!(crate::nodes::default_ai().as_deref(), Some("Joy AI credits"));
+    let w = wf(&[("start", "trigger.manual", json!({})), ("ask", "ai.ask", json!({"prompt": "hi"}))], &["start>ask"]);
+    let r = ok(w, vec![json!({})]);
+    assert_eq!(r[0]["answer"], "From the default.");
+    let req = seen.lock().unwrap()[0].clone();
+    assert!(req.starts_with("POST /_ai/v1/chat/completions"), "{req}");
+    assert!(req.to_ascii_lowercase().contains("authorization: bearer ws.k3y") && req.contains("joy-model"), "{req}");
+    // A step with its own address keeps it, and the default's key doesn't go there.
+    let (other, _) = fake_ai(vec!["Own address.".into()]);
+    let w = wf(&[("start", "trigger.manual", json!({})), ("ask", "ai.ask", json!({"prompt": "hi", "url": format!("http://127.0.0.1:{other}")}))], &["start>ask"]);
+    assert_eq!(ok(w, vec![json!({})])[0]["answer"], "Own address.");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
