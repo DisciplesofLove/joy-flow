@@ -19,6 +19,16 @@ fn fire(w: &Value, node: &Value, mode: &str, data: Vec<Value>) -> Option<String>
     Some(engine::spawn(Start { workflow: w.clone(), trigger: node["id"].as_str().map(String::from), mode: mode.into(), data, respond: None, depth: 0 , resume: None }))
 }
 
+/// One run for one item; when the workflow runs one at a time, the item waits for the
+/// run before it instead of being dropped (it is already marked as seen).
+fn fire_waiting(w: &Value, node: &Value, mode: &str, item: Value) {
+    let id = w["id"].as_str().unwrap_or("");
+    while w["settings"]["one_at_a_time"] == true && engine::is_going(id) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    fire(w, node, mode, vec![item]);
+}
+
 fn p<'a>(node: &'a Value, name: &str, default: &'a str) -> String {
     match &node["params"][name] {
         Value::Null => default.to_string(),
@@ -163,6 +173,39 @@ pub fn new_entries(node: &Value, key: &str) -> Result<Vec<Value>, String> {
     Ok(if first { vec![] } else { fresh })
 }
 
+/// Whether a folder trigger may look in `folder`: the same rule perms::file applies to steps.
+fn may_read(w: &Value, folder: &str) -> Result<(), String> {
+    let a = &w["settings"]["allow"];
+    if a["on"] != true {
+        return Ok(());
+    }
+    let tidy = |p: &str| {
+        let mut out = std::path::PathBuf::new();
+        for c in nodes::path(p).components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                o => out.push(o),
+            }
+        }
+        out
+    };
+    let p = tidy(folder);
+    let list: Vec<String> = match &a["folders"] {
+        Value::Array(v) => v.iter().map(crate::expr::text).collect(),
+        Value::String(s) => s.lines().map(String::from).collect(),
+        _ => vec![],
+    };
+    let ok = !p.starts_with(tidy(&store::home().to_string_lossy())) && list.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).any(|f| p.starts_with(tidy(f.strip_suffix(" (read only)").unwrap_or(f))));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("this workflow is not allowed to read {} (see Settings, What this workflow may touch)", p.display()))
+    }
+}
+
 type Snapshot = HashMap<String, (i64, u64)>;
 
 fn look(folder: &str, pattern: &str) -> Snapshot {
@@ -211,7 +254,7 @@ pub fn run_forever() -> ! {
         state["fired"] = json!({});
     }
     let mut workflows: Vec<Value> = Vec::new();
-    let mut loaded = Instant::now() - Duration::from_secs(60);
+    let mut loaded = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
     let mut folders: HashMap<String, (Instant, Snapshot)> = HashMap::new();
     let mut watched: HashMap<String, (Instant, Value)> = HashMap::new();
     let mut watched_params: HashMap<String, Value> = HashMap::new();
@@ -269,6 +312,12 @@ pub fn run_forever() -> ! {
                     "trigger.files" => {
                         let every = p(node, "every", "10").parse::<f64>().unwrap_or(10.0).max(1.0);
                         let (folder, pattern, events) = (p(node, "folder", ""), p(node, "pattern", ""), p(node, "events", "added or changed"));
+                        if let Err(e) = may_read(w, &folder) {
+                            if complained.insert(key.clone(), e.clone()).as_ref() != Some(&e) {
+                                eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]);
+                            }
+                            continue;
+                        }
                         // A changed folder or pattern starts over with a fresh first look.
                         let key = format!("{key}\n{folder}\n{pattern}");
                         match folders.get_mut(&key) {
@@ -278,10 +327,12 @@ pub fn run_forever() -> ! {
                             Some((when, old)) if when.elapsed().as_secs_f64() >= every => {
                                 let new = look(&folder, &pattern);
                                 let items = changes(old, &new, &events);
+                                // A run that couldn't start (one at a time) leaves the changes to be seen at the next look.
+                                let new = if items.is_empty() || fire(w, node, "files", items.clone()).is_some() { new } else { old.clone() };
                                 *when = Instant::now();
                                 *old = new;
                                 if !items.is_empty() {
-                                    fire(w, node, "files", items);
+                                    // Fired above, before the snapshot moves on.
                                 }
                             }
                             _ => {}
@@ -345,7 +396,7 @@ pub fn run_forever() -> ! {
                                 // One run per entry, oldest first.
                                 Ok(items) => {
                                     for item in items.into_iter().rev() {
-                                        fire(&w, &node, "rss", vec![item]);
+                                        fire_waiting(&w, &node, "rss", item);
                                     }
                                 }
                                 Err(e) => eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]),
@@ -361,7 +412,7 @@ pub fn run_forever() -> ! {
                                 // One run per entry, oldest first (lists come newest first).
                                 Ok(items) => {
                                     for item in items.into_iter().rev() {
-                                        fire(&w, &node, "app", vec![item]);
+                                        fire_waiting(&w, &node, "app", item);
                                     }
                                 }
                                 Err(e) => eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]),
@@ -376,7 +427,10 @@ pub fn run_forever() -> ! {
                             let (w, node) = (w.clone(), node.clone());
                             std::thread::spawn(move || match new_mail(&node, &key) {
                                 Ok(items) if !items.is_empty() => {
-                                    fire(&w, &node, "email", items);
+                                    // One at a time: wait for the run that is going, rather than losing the mail already taken.
+                                    while fire(&w, &node, "email", items.clone()).is_none() {
+                                        std::thread::sleep(Duration::from_secs(1));
+                                    }
                                 }
                                 Ok(_) => {}
                                 Err(e) => eprintln!("joyflow: {} / {}: {e}", w["name"], node["name"]),
