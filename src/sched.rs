@@ -151,6 +151,8 @@ pub fn new_mail(node: &Value, key: &str) -> Result<Vec<Value>, String> {
 pub fn new_entries(node: &Value, key: &str) -> Result<Vec<Value>, String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let url = p(node, "url", "");
+    // A changed address starts over with a fresh first look, as a changed folder does.
+    let key = &format!("{key}\n{url}");
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(format!("'{url}' is not a feed address"));
     }
