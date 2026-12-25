@@ -148,7 +148,7 @@ fn base(spec: &Value, from: &str) -> String {
         return from[..origin_end].to_string();
     }
     if let Some(host) = spec["host"].as_str() {
-        let scheme = spec["schemes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).find(|s| *s == "https").or(spec["schemes"][0].as_str()).unwrap_or("https");
+        let scheme = spec["schemes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).find(|s| *s == "https").or(spec["schemes"][0].as_str()).unwrap_or(if from.starts_with("http://") { "http" } else { "https" });
         return format!("{scheme}://{host}{}", text(&spec["basePath"]).trim_end_matches('/'));
     }
     if spec["swagger"].is_string() {

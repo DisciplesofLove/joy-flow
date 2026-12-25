@@ -87,6 +87,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_template_is_a_sound_workflow() {
+        let _h = crate::test_home("templates");
         assert!(list().len() >= 12);
         for t in list() {
             let id = t["id"].as_str().unwrap();
