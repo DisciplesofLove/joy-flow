@@ -148,7 +148,15 @@ fn base(spec: &Value, from: &str) -> String {
         return from[..origin_end].to_string();
     }
     if let Some(host) = spec["host"].as_str() {
-        let scheme = spec["schemes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).find(|s| *s == "https").or(spec["schemes"][0].as_str()).unwrap_or(if from.starts_with("http://") { "http" } else { "https" });
+        // No scheme named: https, unless both the description and the service are on this
+        // computer and the description came over http, so saved sign-ins never cross the network in the clear.
+        let local = |h: &str| {
+            let h = h.rsplit_once(':').filter(|(a, port)| !a.ends_with(':') && port.chars().all(|c| c.is_ascii_digit())).map(|(a, _)| a).unwrap_or(h);
+            matches!(h.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        };
+        let from_host = from.strip_prefix("http://").map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
+        let plain = from_host.map(local).unwrap_or(false) && local(host);
+        let scheme = spec["schemes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).find(|s| *s == "https").or(spec["schemes"][0].as_str()).unwrap_or(if plain { "http" } else { "https" });
         return format!("{scheme}://{host}{}", text(&spec["basePath"]).trim_end_matches('/'));
     }
     if spec["swagger"].is_string() {
@@ -442,4 +450,20 @@ pub fn add(b: &Value) -> Result<Value, String> {
         app_from(&read(&description)?, &name, &url)?
     };
     crate::apps::save_own(&app)
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use serde_json::json;
+
+    #[test]
+    fn swagger_2_without_schemes_uses_http_only_on_this_computer() {
+        let spec = |host: &str| json!({"swagger": "2.0", "host": host, "basePath": "/v1"});
+        assert_eq!(super::base(&spec("localhost:8080"), "http://localhost:8080/swagger.json"), "http://localhost:8080/v1");
+        assert_eq!(super::base(&spec("127.0.0.1"), "http://127.0.0.1/swagger.json"), "http://127.0.0.1/v1");
+        assert_eq!(super::base(&spec("api.example.com"), "http://localhost:8080/swagger.json"), "https://api.example.com/v1");
+        assert_eq!(super::base(&spec("localhost:8080"), "http://evil.test/swagger.json"), "https://localhost:8080/v1");
+        assert_eq!(super::base(&spec("api.example.com"), "http://api.example.com/swagger.json"), "https://api.example.com/v1");
+        assert_eq!(super::base(&spec("localhost"), "https://localhost/swagger.json"), "https://localhost/v1");
+    }
 }
