@@ -148,11 +148,11 @@ pub fn new_mail(node: &Value, key: &str) -> Result<Vec<Value>, String> {
 
 /// The entries of a feed that weren't there at the last look (none on the first look,
 /// which only notes what is there). What was seen is kept in feeds.json.
-pub fn new_entries(node: &Value, key: &str) -> Result<Vec<Value>, String> {
+pub fn new_entries(node: &Value, trigger: &str) -> Result<Vec<Value>, String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let url = p(node, "url", "");
     // A changed address starts over with a fresh first look, as a changed folder does.
-    let key = &format!("{key}\n{url}");
+    let key = &format!("{trigger}\n{url}");
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(format!("'{url}' is not a feed address"));
     }
@@ -165,6 +165,14 @@ pub fn new_entries(node: &Value, key: &str) -> Result<Vec<Value>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let file = store::home().join("feeds.json");
     let mut all = store::read_json(&file).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    // History kept under the trigger alone (from before it was tied to the address, or
+    // brought in by a JoyCreate import) carries over once to the current address.
+    if !all[key].is_array() && all[trigger].is_array() {
+        all[key] = all[trigger].take();
+        if let Some(o) = all.as_object_mut() {
+            o.remove(trigger);
+        }
+    }
     let first = !all[key].is_array();
     let mut seen: Vec<String> = all[key].as_array().map(|a| a.iter().map(crate::expr::text).collect()).unwrap_or_default();
     let fresh: Vec<Value> = entries.into_iter().filter(|e| !seen.contains(&crate::expr::text(&e["id"]))).collect();
