@@ -1313,6 +1313,14 @@ fn a_feed_starts_runs_for_new_entries_only() {
     assert_eq!((fresh[0]["id"].as_str(), fresh[0]["link"].as_str(), fresh[0]["summary"].as_str(), fresh[0]["published"].as_str()), (Some("g4"), Some("https://example.com/4"), Some("About 4"), Some("Tue, 01 Dec 2026 10:04:00 +0000")));
     assert!(crate::sched::new_entries(&node, "w1/f").unwrap().is_empty());
     assert!(crate::sched::new_entries(&json!({"params": {"url": "ftp://x"}}), "w1/g").is_err());
+    // History kept under the trigger alone (older versions, JoyCreate imports) is not lost.
+    let file = crate::store::home().join("feeds.json");
+    let mut all = crate::store::read_json(&file).unwrap();
+    all["w2/f"] = json!(["g1", "g2"]);
+    crate::store::write_json(&file, &all).unwrap();
+    let carried = crate::sched::new_entries(&node, "w2/f").unwrap();
+    assert_eq!(carried.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["g4", "g3"]);
+    assert!(crate::store::read_json(&file).unwrap()["w2/f"].is_null());
 }
 
 // ---- 0.6.0: AI kit, documents, one-click sign-in, more apps ----
