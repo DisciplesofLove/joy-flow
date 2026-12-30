@@ -1326,6 +1326,18 @@ fn the_editor_answers_a_named_front_door() {
     let r = call("POST", "/webhook/sell", &format!("{host}X-Joy-Paid: {key}\r\nX-Joy-Payer: 0xabc\r\n"), "{}");
     assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"usd\":0.25") && r.contains("\"payer\":\"0xabc\"") && !r.contains(&key), "{r}");
     assert_eq!(crate::paid::list().iter().map(|p| (crate::expr::text(&p["path"]), p["price_usd"].as_f64())).collect::<Vec<_>>(), [("sell".to_string(), Some(0.25))]);
+    // Kept for license holders: free of price, yet only JoyCreate's key starts it.
+    let mut w = wf(&[("in", "trigger.webhook", json!({"path": "licensed", "licensed": true, "respond": "at once"})), ("s", "data.set", json!({"fields": [{"name": "who", "value": "{{ $json.paid.payer }}"}, {"name": "how", "value": "{{ $json.paid.license }}"}], "keep": false}))], &["in>s"]);
+    w["id"] = Value::Null;
+    w["active"] = json!(true);
+    let lic = crate::expr::text(&store::save_workflow(w).unwrap()["id"]);
+    let r = call("POST", "/webhook/licensed", &host, "{}");
+    assert!(r.starts_with("HTTP/1.1 402") && r.contains("use-only license"), "{r}");
+    assert!(store::runs(&lic, 10).is_empty());
+    let r = call("POST", "/webhook/licensed", &format!("{host}X-Joy-Paid: {key}\r\nX-Joy-Payer: 0xdef\r\nX-Joy-License: license\r\n"), "{}");
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"who\":\"0xdef\"") && r.contains("\"how\":\"license\""), "{r}");
+    let listed = crate::paid::list();
+    assert!(listed.iter().any(|p| p["path"] == "licensed" && p["licensed"] == true && p["price_usd"] == 0.0), "{listed:?}");
     // An address signed by GitHub: only a call with GitHub's signature over these very bytes starts a run.
     let mut w = wf(&[("in", "trigger.webhook", json!({"path": "pushed", "signed_by": "GitHub", "signing_secret": "whsec_test"})), ("s", "data.set", json!({"fields": [{"name": "kind", "value": "{{ $json.body.type }}"}], "keep": false}))], &["in>s"]);
     w["id"] = Value::Null;

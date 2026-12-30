@@ -287,7 +287,7 @@ A shelf is a folder on any web server: one `shelf.json` and the signed workflow 
 - **Take from one:** "Start from a template", then "Workflows other people share": paste a shelf's address, see what is on it and who signed each, click one. Or `joyflow shelf add ADDRESS`, `joyflow shelf`, `joyflow shelf take ADDRESS PACKAGE`.
 - **What is checked:** the package's signature, that it is the very workflow the shelf listed (its content ID), and that the signer is the one the shelf named. It arrives switched off with its allow-list on, and says whether you know the signer.
 - Shelf addresses are https (or this computer). A package sits beside its shelf or at a whole https address.
-- Paid workflows and a listing in Joy Marketplace are not part of this.
+- Paid workflows and a listing in Joy Marketplace are not part of this; see below.
 
 ### Paid workflows
 
@@ -299,6 +299,14 @@ Give "When a web address is called" a **price per call, in USDC**, and that work
 - `GET /api/paid` lists what is for sale: path, price, workflow and its content ID.
 - The gateway passes on only `Content-Type`, `Accept` and `Idempotency-Key` from the buyer. A call answered `duplicate` (the same Idempotency-Key again) is not charged. A buyer who pays only from credit has no payer address, so `$json.paid.payer` is empty then.
 - The JoyCreate side (the gateway's `/v1/flows/PATH`) is in joycreate-rust PR 523. It was tried against a real `joyflow serve` with a stand-in payment check. Nothing here has moved money, on a test network or a real one.
+
+### Selling workflows on Joy Marketplace
+
+JoyCreate lists Joy Flow workflows in your store on Joy Marketplace, priced in USDC, with either of the marketplace's two licenses:
+
+- **Download:** the buyer gets the workflow. JoyCreate packs it with `GET /api/workflows/ID/package` (signed here) and the item's file is that package. When the buyer opens it, JoyCreate hands it to their Joy Flow (`POST /api/workflows?import`), which checks the signature and keeps it switched off with its allow-list on, like any package.
+- **Use only:** the workflow stays on this computer. Tick **Only for Joy Marketplace license holders** (`licensed: true`) on its "When a web address is called" step. That address then starts nothing without the pay key, priced or not. JoyCreate's use-only host checks on the chain that the caller's wallet holds the license (or a running rent pass, or pays for that one use with x402), then calls the address with the pay key, the wallet in `X-Joy-Payer` and how it got in (`license`, `rent pass`, `paid use`) in `X-Joy-License`. The run sees them as `$json.paid.payer` and `$json.paid.license`.
+- `GET /api/paid` lists licensed addresses too, with `licensed: true` and the workflow's id. The gateway sells only the priced ones per call.
 
 ### A builder that tests its own work
 
