@@ -172,9 +172,21 @@ mod tests {
             let port = l.local_addr().unwrap().port();
             std::thread::spawn(move || {
                 for mut s in l.incoming().flatten() {
+                    // The question may arrive in pieces: read until the whole body is here.
+                    let mut got = Vec::new();
                     let mut buf = [0u8; 4096];
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    let asked = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let asked = loop {
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        got.extend_from_slice(&buf[..n]);
+                        let t = String::from_utf8_lossy(&got).to_string();
+                        let whole = t.split_once("\r\n\r\n").map(|(head, body)| {
+                            let want = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                            body.len() >= want
+                        });
+                        if n == 0 || whole == Some(true) {
+                            break t;
+                        }
+                    };
                     // Only the right call for the right name gets the record.
                     let right = asked.contains(&format!("0x59d1d43c{}", hex(&crate::names::namehash("terry.joy"))));
                     let text = if right { record.clone() } else { String::new() };
