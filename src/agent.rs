@@ -76,6 +76,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
     }
     for w in lines(&c.raw("workflows")) {
         let wf = store::workflow(&w).or_else(|| store::workflows().into_iter().find(|x| x["name"] == w.as_str())).ok_or_else(|| format!("there is no workflow '{w}' for the agent to use"))?;
+        let wf = store::live_copy(wf);
         tools.push(Tool { name: format!("run_{}", slug(&w)), about: format!("Runs the workflow '{w}' and gives back its result."), args: "data (object: the input for the workflow)".into(), how: How::Flow(wf) });
     }
     let docs = crate::docs::folders_of(&c.raw("docs"));

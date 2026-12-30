@@ -227,7 +227,7 @@ impl Exec {
         let t0 = Instant::now();
         let items_in: usize = inputs.values().map(|i| i.len()).sum();
         let mut tries = 0u64;
-        let pinned = node["pinned"].as_array().filter(|p| !p.is_empty() && self.mode == "manual").cloned();
+        let pinned = node["pinned"].as_array().filter(|p| !p.is_empty() && matches!(self.mode.as_str(), "manual" | "test")).cloned();
         self.log.clear();
         let outcome: Result<Ports, String> = if node["disabled"] == true {
             Ok(vec![("main".to_string(), inputs.get("main").cloned().unwrap_or_default())])
@@ -411,7 +411,7 @@ impl Exec {
     /// run's place need not be written down just for it.
     fn harmless(&self, id: &str) -> bool {
         let t = self.node(id).map(|n| crate::expr::text(&n["type"])).unwrap_or_default();
-        t.starts_with("data.") && t != "data.memory" && t != "data.dedupe" || matches!(t.as_str(), "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
+        t.starts_with("data.") && !matches!(t.as_str(), "data.memory" | "data.dedupe" | "data.table") || matches!(t.as_str(), "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
     }
 
     /// Writes down where the run is: what the steps so far gave and what is next, `id`
@@ -533,7 +533,7 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         store::save_run(&record).ok();
         let wid = exec.wf["id"].as_str().unwrap_or("").to_string();
         store::trim_runs(&wid, exec.wf["settings"]["keep_runs"].as_u64().unwrap_or(200).max(1) as usize);
-        if record["status"] == "error" && exec.mode != "error" && !exec.only {
+        if record["status"] == "error" && exec.mode != "error" && exec.mode != "test" && !exec.only {
             on_failure(&record);
         }
     }
@@ -714,11 +714,11 @@ pub fn one_step(wf: Value, node: &str, items: Option<Items>, last: Option<&Value
 /// Starts the workflows that asked to hear about failures (an "On failure" trigger).
 fn on_failure(run: &Value) {
     // The workflow's own handler (Settings, "When it fails, run"): it need not be switched on.
-    let failed = store::workflow(run["workflow_id"].as_str().unwrap_or(""));
+    let failed = store::workflow(run["workflow_id"].as_str().unwrap_or("")).map(store::live_copy);
     let handler = failed.as_ref().map(|w| crate::expr::text(&w["settings"]["on_error"])).unwrap_or_default();
     let mut told = String::new();
     if !handler.trim().is_empty() {
-        if let Some(h) = store::workflows().into_iter().find(|w| (w["id"] == handler.trim() || w["name"] == handler.trim()) && w["id"] != run["workflow_id"]) {
+        if let Some(h) = store::workflows().into_iter().find(|w| (w["id"] == handler.trim() || w["name"] == handler.trim()) && w["id"] != run["workflow_id"]).map(store::live_copy) {
             let last = run["steps"].as_array().and_then(|s| s.last()).cloned().unwrap_or(Value::Null);
             let data = json!({"workflow": {"id": run["workflow_id"], "name": run["workflow_name"]}, "run": {"id": run["id"], "mode": run["mode"]}, "error": run["error"], "step": last["name"],
                 "flow": run["workflow_name"], "flow_id": run["workflow_id"], "run_id": run["id"], "started_by": run["mode"]});

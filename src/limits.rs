@@ -87,7 +87,7 @@ impl Limits {
 
 /// The switched-on workflows that may listen under this run's limits.
 pub fn live_workflows() -> Vec<Value> {
-    Limits::from_env().live(crate::store::workflows().into_iter().filter(|w| w["active"] == true).collect())
+    Limits::from_env().live(crate::store::workflows().into_iter().filter(|w| w["active"] == true).map(crate::store::live_copy).collect())
 }
 
 #[cfg(test)]

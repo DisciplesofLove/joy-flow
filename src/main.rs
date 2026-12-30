@@ -7,6 +7,9 @@
 //!   joyflow show RUN                    one run, step by step
 //!   joyflow import FILE                 save a workflow file, a signed package, an n8n export or a JoyCreate flow (it arrives switched off)
 //!   joyflow import --joycreate [DIR]    bring in every flow JoyCreate's own engine saved (DIR: its flows folder)
+//!   joyflow test NAME [TEST]      run a workflow's saved tests; fails (exit 1) if one does
+//!   joyflow publish NAME          make the saved draft the copy that runs (workflows that keep a live copy)
+//!   joyflow table [list | show NAME | csv NAME | remove NAME]   the tables workflows keep rows in
 //!   joyflow secret [set NAME VALUE | copy NAME | remove NAME]   values steps read as {{ $secret.NAME }}
 //!   joyflow export WORKFLOW             print a workflow
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
@@ -26,10 +29,12 @@ mod apps;
 mod browser;
 mod code;
 mod build;
+mod cases;
 mod clock;
 mod creds;
 mod docs;
 mod engine;
+mod guard;
 mod expr;
 mod http;
 mod joyflows;
@@ -48,6 +53,7 @@ mod plugin;
 mod pg;
 mod sched;
 mod store;
+mod tables;
 mod templates;
 mod watch;
 #[cfg(test)]
@@ -91,7 +97,11 @@ fn real_main() -> Result<(), String> {
     match args.first().map(|s| s.as_str()).unwrap_or("help") {
         "serve" => http::serve(port(&args), args.iter().any(|a| a == "--open")),
         "run" => {
+            // The live copy, like a schedule would run it; --draft runs what is being worked on.
             let mut wf = find(&arg(1)?)?;
+            if !args.iter().any(|a| a == "--draft") {
+                wf = store::live_copy(wf);
+            }
             if wf["id"].as_str().map(|i| !store::safe_id(i)).unwrap_or(true) {
                 wf["id"] = json!("cli");
             }
@@ -120,6 +130,26 @@ fn real_main() -> Result<(), String> {
         "list" => {
             for w in store::workflows() {
                 println!("{:<24} {:<4} {:>3} steps  {}", expr::text(&w["id"]), if w["active"] == true { "on" } else { "off" }, w["nodes"].as_array().map(|n| n.len()).unwrap_or(0), expr::text(&w["name"]));
+            }
+            Ok(())
+        }
+        "table" => {
+            match (args.get(1).map(|s| s.as_str()), args.get(2)) {
+                (Some("show"), Some(name)) => {
+                    let t = tables::read(name, &tables::Which::All, 50, true)?.ok_or_else(|| format!("there is no table '{name}'"))?;
+                    println!("{}: {} rows, columns: {}", expr::text(&t["name"]), t["matching"], t["columns"].as_array().into_iter().flatten().map(expr::text).collect::<Vec<_>>().join(", "));
+                    for r in t["rows"].as_array().into_iter().flatten() {
+                        println!("{r}");
+                    }
+                }
+                (Some("csv"), Some(name)) => print!("{}", tables::csv(name)?.ok_or_else(|| format!("there is no table '{name}'"))?),
+                (Some("remove"), Some(name)) => println!("{}", if tables::drop(name)? { "Removed." } else { "There is no such table." }),
+                (None, _) | (Some("list"), _) => {
+                    for t in tables::list().as_array().into_iter().flatten() {
+                        println!("{:<28} {:>7} rows  {}", expr::text(&t["name"]), t["rows"], t["columns"].as_array().into_iter().flatten().map(expr::text).collect::<Vec<_>>().join(", "));
+                    }
+                }
+                _ => return Err("use: joyflow table [list | show NAME | csv NAME | remove NAME]".into()),
             }
             Ok(())
         }
@@ -305,9 +335,35 @@ fn real_main() -> Result<(), String> {
         s @ ("on" | "off") => {
             let mut w = find(&arg(1)?)?;
             w["active"] = json!(s == "on");
+            if s == "on" {
+                cases::gate(&w)?;
+            }
             let w = store::save_workflow(w)?;
             // A running engine reads the list again within 15 seconds.
             println!("'{}' is {s}", expr::text(&w["name"]));
+            Ok(())
+        }
+        "publish" => {
+            let w = cases::publish(&find(&arg(1)?)?)?;
+            println!("Published '{}': this is now the copy that runs.", expr::text(&w["name"]));
+            Ok(())
+        }
+        "test" => {
+            let w = find(&arg(1)?)?;
+            let r = cases::run_all(&w, args.get(2).map(|s| s.as_str()));
+            if r["tests"] == 0 {
+                return Err(format!("'{}' has no tests yet. Add them in the editor (Tests), or under \"tests\" in its file.", expr::text(&w["name"])));
+            }
+            for t in r["results"].as_array().into_iter().flatten() {
+                println!("{}  {}  ({} ms)", if t["ok"] == true { "passed" } else { "FAILED" }, expr::text(&t["name"]), t["ms"]);
+                for why in t["why"].as_array().into_iter().flatten() {
+                    println!("        {}", expr::text(why));
+                }
+            }
+            println!("{} of {} passed", r["passed"], r["tests"]);
+            if r["failed"] != 0 {
+                return Err(format!("{} failed", r["failed"]));
+            }
             Ok(())
         }
         "steps" => {
@@ -389,6 +445,9 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow list | runs [WORKFLOW] | show RUN");
             println!("  joyflow import FILE | export WORKFLOW | on WORKFLOW | off WORKFLOW");
             println!("  joyflow import --joycreate [DIR]     every flow JoyCreate's own engine saved");
+            println!("  joyflow test NAME [TEST]      run a workflow's saved tests");
+            println!("  joyflow publish NAME          make the saved draft the copy that runs");
+            println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
             println!("  joyflow steps                       the kinds of step");

@@ -162,6 +162,9 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
     if let Some(rest) = path.strip_prefix("/webhook-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/webhook/").map(|r| (r, false))).or_else(|| path.strip_prefix("/hook/").map(|r| (r, false))) {
         return webhook(stream, &req, rest.0, rest.1);
     }
+    if let Some(rest) = path.strip_prefix("/chat-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/chat/").map(|r| (r, false))) {
+        return chat(stream, &req, rest.0, rest.1);
+    }
     if let Some(rest) = path.strip_prefix("/form-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/form/").map(|r| (r, false))) {
         return form(stream, &req, rest.0, rest.1);
     }
@@ -314,6 +317,8 @@ fn api(req: &Req) -> Api {
             let mut w = body_json(req).map_err(bad)?;
             w["id"] = json!(id);
             w["created"] = old["created"].clone();
+            // Saving never changes the live copy: only Publish does.
+            w["live"] = old["live"].clone();
             let w = store::save_workflow(w).map_err(bad)?;
             sched::CHANGED.store(true, Ordering::Relaxed);
             Ok((200, w))
@@ -330,6 +335,9 @@ fn api(req: &Req) -> Api {
         ("POST", ["workflows", id, "active"]) => {
             let mut w = store::workflow(id).ok_or(missing("workflow"))?;
             w["active"] = json!(body_json(req).map_err(bad)?["active"] == true);
+            if w["active"] == true {
+                crate::cases::gate(&w).map_err(bad)?;
+            }
             let w = store::save_workflow(w).map_err(bad)?;
             sched::CHANGED.store(true, Ordering::Relaxed);
             Ok((200, json!({"id": id, "active": w["active"]})))
@@ -338,7 +346,8 @@ fn api(req: &Req) -> Api {
             let saved = store::workflow(id).ok_or(missing("workflow"))?;
             let b = body_json(req).map_err(bad)?;
             // The editor may run what is on screen before it is saved.
-            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else { saved };
+            // The editor asks for the draft; any other caller gets the live copy, like every other start.
+            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else if b["draft"] == true { saved } else { store::live_copy(saved) };
             wf["id"] = json!(id);
             let data = match &b["data"] {
                 Value::Array(a) => a.clone(),
@@ -354,6 +363,27 @@ fn api(req: &Req) -> Api {
                 return Ok((200, record));
             }
             Ok((202, json!({"run": engine::spawn(start)})))
+        }
+        ("POST", ["workflows", id, "publish"]) => {
+            // The saved draft becomes the copy that runs. Its tests come first when asked for.
+            let w = store::workflow(id).ok_or(missing("workflow"))?;
+            let w = crate::cases::publish(&w).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            Ok((200, json!({"id": id, "published": w["live"]["published"], "live": w["live"]})))
+        }
+        ("POST", ["workflows", id, "unpublish"]) => store::unpublish(id).map(|w| (200, w)).map_err(bad),
+        ("POST", ["workflows", id, "tests"]) => {
+            // Runs the workflow's tests: the saved ones, or those of the workflow on screen.
+            let saved = store::workflow(id).ok_or(missing("workflow"))?;
+            let b = body_json(req).map_err(bad)?;
+            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else { saved };
+            wf["id"] = json!(id);
+            Ok((200, crate::cases::run_all(&wf, b["only"].as_str())))
+        }
+        ("POST", ["runs", id, "as-test"]) => {
+            let run = store::find_run(id).ok_or(missing("run"))?;
+            let name = text(&body_json(req).map_err(bad)?["name"]);
+            Ok((200, crate::cases::from_run(&run, if name.trim().is_empty() { "A run that went right" } else { name.trim() })))
         }
         ("POST", ["workflows", id, "step"]) => {
             // One step alone, fed by what the steps before it gave last time (or pinned data).
@@ -381,6 +411,8 @@ fn api(req: &Req) -> Api {
             // From the step that failed, with what the earlier steps gave then.
             let run = store::find_run(id).ok_or(missing("run"))?;
             let wf = store::workflow(run["workflow_id"].as_str().unwrap_or("")).ok_or(missing("workflow"))?;
+            // A run the editor started goes again on the draft; any other on the live copy.
+            let wf = if run["mode"] == "manual" { wf } else { store::live_copy(wf) };
             let b = body_json(req).map_err(bad)?;
             let (start, note) = engine::again(&run, wf, b["node"].as_str()).map_err(bad)?;
             Ok((202, json!({"run": engine::spawn(start), "note": note})))
@@ -416,7 +448,47 @@ fn api(req: &Req) -> Api {
         }
         ("GET", ["runs"]) => {
             let limit = req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50usize).min(500);
-            Ok((200, Value::Array(store::runs(req.query.get("workflow").map(|s| s.as_str()).unwrap_or(""), limit))))
+            let q = |k: &str| req.query.get(k).map(|s| s.as_str()).unwrap_or("");
+            if q("status").is_empty() && q("search").trim().is_empty() {
+                return Ok((200, Value::Array(store::runs(q("workflow"), limit))));
+            }
+            Ok((200, Value::Array(store::search_runs(q("workflow"), q("status"), q("search"), limit))))
+        }
+        ("GET", ["tables"]) => Ok((200, crate::tables::list())),
+        ("POST", ["tables"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let cols: Vec<String> = b["columns"].as_array().into_iter().flatten().map(text).collect();
+            Ok((200, crate::tables::create(&text(&b["name"]), &cols).map_err(bad)?))
+        }
+        ("GET", ["tables", name]) => {
+            let name = crate::expr::url_decode(name);
+            let limit = req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200usize).min(5000);
+            let value = req.query.get("equals").map(|v| json!(v)).unwrap_or(Value::Null);
+            let which = match req.query.get("field").map(|f| f.trim()).filter(|f| !f.is_empty()) {
+                Some(f) => crate::tables::Which::Field(f, &value),
+                None => crate::tables::Which::All,
+            };
+            crate::tables::read(&name, &which, limit, true).map_err(bad)?.map(|t| (200, t)).ok_or(missing("table"))
+        }
+        ("DELETE", ["tables", name]) => Ok((200, json!({"deleted": crate::tables::drop(&crate::expr::url_decode(name)).map_err(bad)?}))),
+        ("POST", ["tables", name, "rows"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let fields = b.as_object().ok_or_else(|| bad("a row is an object of column: value".into()))?;
+            Ok((200, crate::tables::add(&crate::expr::url_decode(name), fields).map_err(bad)?))
+        }
+        ("PUT", ["tables", name, "rows", id]) => {
+            let b = body_json(req).map_err(bad)?;
+            let fields = b.as_object().ok_or_else(|| bad("a row is an object of column: value".into()))?;
+            let id = id.parse::<u64>().map_err(|_| bad("a row's id is a number".into()))?;
+            crate::tables::change(&crate::expr::url_decode(name), &crate::tables::Which::Id(id), fields, false).map_err(bad)?.pop().map(|r| (200, r)).ok_or(missing("row"))
+        }
+        ("DELETE", ["tables", name, "rows", id]) => {
+            let id = id.parse::<u64>().map_err(|_| bad("a row's id is a number".into()))?;
+            Ok((200, json!({"removed": crate::tables::remove(&crate::expr::url_decode(name), &crate::tables::Which::Id(id)).map_err(bad)?})))
+        }
+        ("GET", ["stats"]) => {
+            let days = req.query.get("days").and_then(|d| d.parse::<f64>().ok()).filter(|d| *d > 0.0).unwrap_or(7.0).min(366.0);
+            Ok((200, store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64)))
         }
         ("GET", ["runs", id]) => store::find_run(id).map(|r| (200, r)).ok_or(missing("run")),
         ("POST", ["runs", id, "stop"]) => Ok((200, json!({"stopping": engine::stop(id)}))),
@@ -726,6 +798,102 @@ fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     }
     let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "form".into(), data: vec![Value::Object(item)], ..Default::default() });
     send(stream, 200, "text/html; charset=utf-8", &[("X-Joy-Run".into(), run)], page(&title, &format!("<h1>{}</h1><p>{}</p>", html(&title), html(&p("thanks", "Thank you.")))).as_bytes());
+}
+
+/// The words of a run's result that a chat shows: the named field, else the first usual one.
+pub fn chat_answer(result: &Value, field: &str) -> String {
+    let item = match result {
+        Value::Array(a) => a.last().cloned().unwrap_or(Value::Null),
+        o => o.clone(),
+    };
+    let said = |v: &Value| match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Null | Value::String(_) => None,
+        o => Some(serde_json::to_string_pretty(o).unwrap_or_default()),
+    };
+    let field = field.trim();
+    if !field.is_empty() {
+        return said(&crate::expr::get_path(&item, field)).unwrap_or_default();
+    }
+    ["reply", "answer", "text", "message", "output"].iter().find_map(|k| said(&item[*k])).or_else(|| said(&item)).unwrap_or_default()
+}
+
+fn chat_file(wid: &str, session: &str) -> std::path::PathBuf {
+    store::home().join("chats").join(wid).join(format!("{session}.json"))
+}
+
+/// A chat trigger: GET gives the chat page (or a session's talk so far), POST one message.
+/// The message starts a run and the caller waits for what the workflow ends with.
+fn chat(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
+    let rest = rest.trim_matches('/');
+    let found = (if test { store::workflows() } else { crate::limits::live_workflows() }).into_iter().find_map(|w| {
+        let node = w["nodes"].as_array()?.iter().find(|n| n["type"] == "trigger.chat" && n["disabled"] != true && n["params"]["path"].as_str().unwrap_or("my-chat").trim_matches('/') == rest)?;
+        Some((w.clone(), node.clone()))
+    });
+    let Some((wf, node)) = found else {
+        return send(stream, 404, "text/html; charset=utf-8", &[], b"<!doctype html><meta charset=utf-8><title>No chat here</title><body style='font:16px system-ui;background:#0f1320;color:#e8ebf5;padding:40px'><h1>No chat here</h1><p>No switched-on workflow has a chat at this address.</p>");
+    };
+    let p = |name: &str, default: &str| match &node["params"][name] {
+        Value::Null => default.to_string(),
+        v => text(v),
+    };
+    let wid = text(&wf["id"]);
+    let turns = node["params"]["turns"].as_f64().unwrap_or(10.0).clamp(0.0, 100.0) as usize;
+    // A session is the browser's own random name for one talk; only safe characters reach the disk.
+    let safe = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect() };
+    if req.method != "POST" {
+        if let Some(s) = req.query.get("history") {
+            let s = safe(s);
+            let h = if s.is_empty() { None } else { store::read_json(&chat_file(&wid, &s)) };
+            return reply(stream, 200, &json!({"history": h.unwrap_or(json!([]))}));
+        }
+        let page = include_str!("chat.html").replace("__TITLE__", &html(&p("title", "Chat"))).replace("__PLACEHOLDER__", &html(&p("placeholder", "Type a message"))).replace("__HELLO__", &json!(p("hello", "")).to_string().replace('<', "\\u003c"));
+        return send(stream, 200, "text/html; charset=utf-8", &[], page.as_bytes());
+    }
+    let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+    let message = text(&body["message"]);
+    if message.trim().is_empty() {
+        return fail(stream, 400, "send {\"message\": \"...\"}");
+    }
+    if message.len() > 100_000 {
+        return fail(stream, 413, "that message is too long");
+    }
+    let session = Some(safe(&text(&body["session"]))).filter(|s| !s.is_empty()).unwrap_or_else(|| store::new_id("c"));
+    let file = chat_file(&wid, &session);
+    let mut history: Vec<Value> = if turns == 0 { vec![] } else { store::read_json(&file).and_then(|h| h.as_array().cloned()).unwrap_or_default() };
+    if engine::admit(&wf).is_err() {
+        return reply(stream, 429, &json!({"ok": false, "reply": "This chat is busy just now. Please send that again in a minute.", "session": session}));
+    }
+    let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let item = json!({"message": message, "session": session, "history": history, "sent": crate::clock::iso(crate::clock::now_ms())});
+    let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "chat".into(), data: vec![item], respond: Some(tx), depth: 0, resume: None });
+    let mut keep = true;
+    let (ok, said) = match rx.recv_timeout(Duration::from_secs(limit + 5)) {
+        Ok(a) if a["status"] == 200 => {
+            // A workflow that ends with remember: false (a message Guardrails blocked, say)
+            // keeps that turn out of the talk, so it is not handed to a later run.
+            let last = match &a["body"] {
+                Value::Array(items) => items.last().cloned().unwrap_or(Value::Null),
+                o => o.clone(),
+            };
+            keep = last["remember"] != false;
+            (true, chat_answer(&a["body"], &p("reply", "")))
+        }
+        Ok(a) if a["status"] == 202 => (true, "I have passed this on and am waiting for an answer.".to_string()),
+        // The reason stays in the run's record; the person chatting is not shown the workflow's insides.
+        Ok(a) => (false, if test { format!("The workflow failed: {}", text(&a["body"]["error"])) } else { "Sorry, something went wrong on my side. Please try again.".to_string() }),
+        Err(_) => (false, "That is taking longer than expected. Please try again in a moment.".to_string()),
+    };
+    let said = if said.trim().is_empty() { "(The workflow finished without an answer.)".to_string() } else { said };
+    if ok && keep && turns > 0 {
+        history.push(json!({"role": "user", "content": message}));
+        history.push(json!({"role": "assistant", "content": said}));
+        let extra = history.len().saturating_sub(turns * 2);
+        history.drain(..extra);
+        store::write_json(&file, &Value::Array(history)).ok();
+    }
+    reply(stream, 200, &json!({"ok": ok, "reply": said, "session": session, "run": run}))
 }
 
 /// A plain call to the local service (the command line uses it): (status, body).

@@ -73,6 +73,7 @@ Top level:
 | `edges` | The connections (below). |
 | `active` | `true` = switched on: its schedules, webhooks, forms and watchers are live. New and imported workflows start `false`. |
 | `about` | A sentence about it (optional). |
+| `tests` | Its saved tests (optional): see "tests for workflows" below. |
 | `settings` | Optional. `settings.after_stop: "leave"` keeps a run that was going when Joy Flow stopped from carrying on at the next start. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai, joycreate}`. Switched on, every step is held to the list. `settings.on_error` names a workflow (name or id) to run when a run fails; it gets `{flow, flow_id, error, step, run_id, started_by}`. |
 | `id`, `created`, `updated` | Given by Joy Flow when it is saved. |
 
@@ -81,7 +82,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 67 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 70 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -182,6 +183,73 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - **Most starts a minute** (`settings.per_minute: N`): once the workflow has been started N times in the last minute by web calls, forms, schedules or events, the next start is turned away. A web call gets `429` with a plain message. Runs started by hand or through `POST /api/workflows/ID/run` are not counted.
 - **The same call twice starts one run.** A web call to `/webhook/PATH` that carries an `Idempotency-Key` header (or `X-Idempotency-Key`) is remembered for a day in `calls/WORKFLOW.json`. The same key again starts nothing and is answered `200 {"run": ID, "status": "duplicate"}` with the first run's id. Payment and shop services send such a key when they try a call again.
 
+## Coming next: the run board
+
+- **All runs, searchable.** "All runs" in the editor has a box to find runs by anything: the workflow's name, an error, or data a step worked on (a customer's name, an order number), and a list to show only the failed, the ones going now, and so on. `GET /api/runs` takes `status` (`failed` means error or interrupted) and `search`; the newest 5000 runs are looked through.
+- **How each workflow is doing.** Above the list: runs, failures and the share that failed, the usual and the slowest time and the last error of every workflow over the last day, 7 or 30 days, worst first. `GET /api/stats?days=7` gives the same, and so does the MCP tool `run_stats`.
+- **A note each morning when something failed.** Once a day, from eight by this computer's clock, one notification names the workflows that failed in the last day. Nothing is sent when all went well. `JOYFLOW_DAILY_NOTE=off` switches it off.
+
+## Coming next: tables
+
+- **Tables of Joy Flow's own.** A workflow can keep rows between runs (customers, orders it has seen, a to-do list) with nothing to set up. One table is one plain file, `tables/NAME.json`; every row gets an `id` that is never used twice, and `created` and `updated`.
+- **The Table step** (`data.table`): `add a row`, `find rows`, `change rows`, `add or change` (change the row if it is there, else add it), `remove rows`, `count rows`. Rows are picked by one column's value (`field`, `equals`), or `id`. The columns to set are written like Set fields, or the whole item becomes the row. Items that find or change nothing go out of the `none` output, so "not there yet" and "there" can take different paths. A table is made the first time a row is added.
+- **Tables in the editor**: see the tables, make one, add and remove rows, change a cell by clicking it, add a column, save as CSV.
+- `joyflow table [list | show NAME | csv NAME | remove NAME]`.
+- A table holds up to 100,000 rows; past that, use the PostgreSQL step.
+
+## Coming next: tests for workflows
+
+- **A workflow carries its own tests**, under `tests`. Each has a `name`, the `data` to start with (and `trigger`, the start step, if there are several), optional `pins`, and what to `expect`:
+
+  ```json
+  { "name": "A customer is greeted",
+    "data": {"name": "Ada"},
+    "pins": { "send": [{"sent": true}] },
+    "expect": { "status": "success", "result": [{"greeting": "Hello Ada"}],
+                "contains": "Ada", "steps": ["greet"], "not_steps": ["refuse"] } }
+  ```
+
+- `pins` stand in for steps that reach outside (a mail sent, a payment taken): the step is not run and gives the items written here, so a test can run as often as wanted. A step is named by its id or its label.
+- `expect.status` is `success` (the default) or `error`. `expect.result` need only name what matters: other fields, and items after the ones listed, may be anything. `contains` looks for words in the result, or in the error. `steps` must have run; `not_steps` must not.
+- **In the editor**: Tests (top bar) lists them, runs one or all, shows in plain words why one failed, and makes a test from the last run ("the same start, the answer it gave").
+- **Before switching on**: with "Run the tests before this workflow is switched on" ticked (`settings.test_before_on`), a workflow with a failing test stays off and says which test and why. This holds in the editor, `joyflow on` and the MCP tool.
+- `joyflow test NAME [TEST]` runs them and ends with exit code 1 if one fails; `POST /api/workflows/ID/tests` (`{"workflow": {...}?, "only": "name"?}`) and the MCP tool `test_workflow` answer `{tests, passed, failed, results: [{name, ok, why, run, ms}]}`. `POST /api/runs/RUN/as-test` gives a test made from a run.
+- A test run is kept in the history as started by `test`; it starts no failure workflow and is left out of the run board's counts.
+
+### A chat page for a workflow
+
+The "When a chat message arrives" start (`trigger.chat`) gives a workflow its own chat page at `http://127.0.0.1:5670/chat/` plus the path you choose. No other program is needed.
+
+- Each message starts a run with `message`, `session` (one talk in one browser) and `history` (the talk so far as `[{role, content}]`, ready for an AI step). The run is in the history as started by `chat`.
+- What the workflow ends with is shown as the answer: the field you name, else the last item's `reply`, `answer`, `text`, `message` or `output`.
+- The talk is remembered per session for as many turns as you set (10 by default), in `chats/` under Joy Flow's folder, and is shown again when the page is reloaded. "New chat" starts a fresh one. A run that ends with `remember: false` answers but keeps its turn out of the talk.
+- When a run fails, the person chatting is told only that something went wrong; the reason is in the run. `/chat-test/PATH` works while the workflow is off, runs the draft and shows the reason.
+- A program can talk to it too: `POST /chat/PATH` with `{"message": "...", "session": "..."}` answers `{"ok", "reply", "session", "run"}`.
+- The template "A chat that checks before it answers" puts Guardrails between the chat and the local AI.
+
+### Guardrails
+
+The Guardrails step (`ai.guard`) checks text before it goes to an AI, a customer or another app. Its built-in checks run on this computer and need no model:
+
+- **Private data**: email addresses, phone numbers, card numbers (checked digit by digit, so an order number is not taken for one), bank account (IBAN) and social security numbers.
+- **Passwords, keys and tokens**: private keys, wallet keys, AI provider, GitHub, AWS, Slack, Google and Stripe keys, sign-in tokens, and `password: ...` written out.
+- **Instructions slipped in for an AI**: "ignore your instructions", a new role, a request for the hidden instructions, jailbreak wording, a made-up system message.
+- **Words you ban**, and a longest length.
+- **Your own rule** in plain words ("No promises about delivery dates"), judged by the local AI. The text reaches the model as data to check. If the model can't be asked, the step fails: nothing passes unchecked.
+
+When something is found the item goes out of `blocked` (the default), or the part found is replaced by its kind (`[email address]`) and the item carries on, or the run stops. Each item gets a `guard` report: `ok`, what kind of thing was found and a masked hint, never the thing itself.
+
+### Draft and live
+
+Changing a workflow that is switched on changes what runs, at once. A workflow that keeps a live copy does not: you work on a draft, and what runs changes only when you publish.
+
+- Tick "Keep a live copy: changes run only after Publish" in the workflow's settings (`settings.keep_live`). The copy saved at that moment becomes the live one (`live` in its file: steps, connections, settings, and when it was published).
+- From then on Save changes only the draft. Schedules, web calls, forms, events, other workflows (`flow.run`, agents), failure workflows, `POST /api/workflows/ID/run`, `joyflow run` and the MCP tool `run_workflow` all use the live copy.
+- Run and Tests in the editor, and `joyflow test`, use the draft. So do `joyflow run NAME --draft` and `{"draft": true}` on the run call.
+- **Publish** (top bar, `joyflow publish NAME`, `POST /api/workflows/ID/publish`, MCP `publish_workflow`) makes the saved draft the live copy. With "Run the tests before this workflow is switched on" ticked, a failing test stops the publish and the old copy keeps running.
+- The settings window offers "Throw away the changes since the last publish" (`POST /api/workflows/ID/unpublish`), which puts the draft back to the live copy. Every published copy that a later save replaces is also in History.
+- Unticking the box makes the draft what runs again, at once.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -212,10 +280,17 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `DELETE /api/workflows/ID` | Delete it. |
 | `POST /api/workflows/ID/active` | `{"active": true}` switches it on or off. |
 | `POST /api/workflows/ID/run` | Run it. Body: `{"data": item or [items], "trigger": node id, "workflow": {...}}`, all optional. Answers 202 `{"run": id}`; with `?wait=1` it waits and answers the whole run record. |
+| `POST /api/workflows/ID/publish` | For a workflow that keeps a live copy: the saved draft becomes the copy that runs. |
+| `POST /api/workflows/ID/unpublish` | Throw the draft's changes away: back to the live copy. |
+| `POST /api/workflows/ID/tests` | Run its tests (all, or `{"only": "name"}`); `{"workflow": {...}}` tests what is on screen. |
 | `POST /api/workflows/ID/step` | Run one step alone: `{"node": id, "items": [...]}`. |
 | `GET /api/workflows/ID/history`, `.../history/V`, `POST .../history/V/restore` | The last 50 saved versions; bring one back. |
 | `GET /api/workflows/ID/package` | The workflow as a signed package. |
-| `GET /api/runs?workflow=ID&limit=N` | The run history. |
+| `GET /api/runs?workflow=ID&limit=N&status=S&search=WORDS` | The run history, newest first; `status` and `search` narrow it. |
+| `GET /api/tables`, `POST /api/tables` | The tables; make one with `{"name", "columns": [...]}` (an existing one gains the columns it lacks). |
+| `GET /api/tables/NAME?limit=N&field=COLUMN&equals=VALUE`, `DELETE /api/tables/NAME` | A table with its newest rows (all, or those where a column has a value); delete it. |
+| `POST /api/tables/NAME/rows`, `PUT /api/tables/NAME/rows/ID`, `DELETE /api/tables/NAME/rows/ID` | Add a row (`{column: value}`), change one, remove one. |
+| `GET /api/stats?days=N` | How each workflow has done: runs, failures, times, last error. |
 | `GET /api/runs/RUN` | One run: status, times, and each step's items. |
 | `POST /api/runs/RUN/stop`, `/again`, `/explain` | Stop it, run again from the failed step, have the AI explain the failure. |
 | `DELETE /api/runs/RUN` | Remove it from the history. |
@@ -244,7 +319,7 @@ Not under `/api/`, and without the header:
 | `/api/peer/hello`, `/run`, `/step` | Only when sharing is on (`joyflow share on`): another computer's "Run on another computer" step, with `Authorization: Bearer` and the sharing password. With sharing on Joy Flow listens on the network, but outsiders get these three addresses and nothing else. |
 
 `joyflow mcp` offers the same things to an assistant as MCP tools: list_workflows,
-run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs,
+run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs, run_stats, test_workflow,
 get_run.
 
 ## How it is built
@@ -271,7 +346,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (82 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (88 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

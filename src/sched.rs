@@ -261,6 +261,27 @@ pub fn catch_up_from(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some("1" | "true" | "yes" | "on"))
 }
 
+/// Once a day, from eight in the morning by this computer's clock: what failed in the
+/// last day, as one notification (title, body). Nothing when all went well, or with
+/// `JOYFLOW_DAILY_NOTE=off`. `state["noted_day"]` remembers the day it was last looked at.
+pub fn daily_note(state: &mut Value, now: i64) -> Option<(String, String)> {
+    let day = clock::format(now, "%Y-%m-%d");
+    if state["noted_day"] == day.as_str() || clock::format(now, "%H").parse::<u32>().unwrap_or(0) < 8 {
+        return None;
+    }
+    state["noted_day"] = json!(day);
+    if std::env::var("JOYFLOW_DAILY_NOTE").map(|v| v.trim().eq_ignore_ascii_case("off")).unwrap_or(false) {
+        return None;
+    }
+    let stats = store::run_stats(now - 86_400_000);
+    let failed = stats["total"]["failed"].as_u64().unwrap_or(0);
+    if failed == 0 {
+        return None;
+    }
+    let which: Vec<String> = stats["workflows"].as_array().into_iter().flatten().filter(|w| w["failed"].as_u64().unwrap_or(0) > 0).take(5).map(|w| format!("{} ({} of {})", crate::expr::text(&w["workflow_name"]), w["failed"], w["runs"])).collect();
+    Some((format!("Joy Flow: {failed} run{} failed in the last day", if failed == 1 { "" } else { "s" }), format!("{}. Open \"All runs\" in the editor to see why.", which.join(", "))))
+}
+
 pub fn run_forever() -> ! {
     let mut state = store::state();
     if !state["fired"].is_object() {
@@ -460,6 +481,9 @@ pub fn run_forever() -> ! {
             state["seen"] = json!(now);
             seen_saved = Instant::now();
             dirty = true;
+            if let Some((title, body)) = daily_note(&mut state, now) {
+                crate::nodes::notify(&title, &body);
+            }
         }
         if dirty {
             store::save_state(&state);
