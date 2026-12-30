@@ -1809,10 +1809,17 @@ fn a_workflow_keeps_to_its_limits() {
     w["settings"] = json!({});
     let t0 = std::time::Instant::now();
     let ids: Vec<String> = (0..2).map(|_| engine::spawn(Start { workflow: w.clone(), ..Default::default() })).collect();
+    // Both are seen working at the same moment. (A clock alone can't tell this on a busy computer:
+    // a loaded Windows runner took 889 ms for the two, which a bound of 790 ms read as "one after another".)
+    let mut together = false;
+    while !together && t0.elapsed() < std::time::Duration::from_millis(390) {
+        together = ids.iter().filter(|i| store::find_run(i).map_or(false, |r| r["status"] == "running")).count() == 2;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     for i in &ids {
         wait_for_run(i);
     }
-    assert!(t0.elapsed() < std::time::Duration::from_millis(790), "{:?}", t0.elapsed());
+    assert!(together, "without the limit both run at once ({:?})", t0.elapsed());
 
     // Most starts a minute.
     w["settings"] = json!({"per_minute": 2});
