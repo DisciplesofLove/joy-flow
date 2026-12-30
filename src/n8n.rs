@@ -333,7 +333,8 @@ fn step(ty: &str, version: f64, p: &Value) -> (&'static str, Value, String) {
             let keep = !(p["keepOnlySet"] == true || p["include"] == "none" || p["includeOtherFields"] == false);
             ("data.set", json!({"fields": fields, "keep": keep}), none)
         }
-        "code" => ("code.js", json!({"code": text(&p["jsCode"]), "mode": if p["mode"] == "runOnceForEachItem" { "once per item" } else { "once for all items" }}), if p["language"] == "python" { "This was Python code in n8n; Joy Flow's code step is JavaScript, so it needs rewriting.".into() } else { none }),
+        "code" if p["language"] == "python" || p["language"] == "pythonNative" => ("code.python", json!({"code": text(&p["pythonCode"]), "mode": if p["mode"] == "runOnceForEachItem" { "once per item" } else { "once for all items" }}), "This was Python code in n8n and is a Python step here. n8n's own names (_input, _json, item.json) are not there: use items and item, which are plain dicts.".into()),
+        "code" => ("code.js", json!({"code": text(&p["jsCode"]), "mode": if p["mode"] == "runOnceForEachItem" { "once per item" } else { "once for all items" }}), none),
         "function" => ("code.js", json!({"code": text(&p["functionCode"]), "mode": "once for all items"}), none),
         "functionItem" => ("code.js", json!({"code": text(&p["functionCode"]), "mode": "once per item"}), none),
         "merge" => ("logic.merge", json!({"how": match p["mode"].as_str().unwrap_or("append") { "combine" | "mergeByIndex" if p["combineBy"].as_str().unwrap_or("combineByPosition") != "combineByFields" => "pair up by position", "combine" | "mergeByKey" => "pair up by a field", "chooseBranch" | "passThrough" => "wait, then pass A on", _ => "one after the other" }, "field": text(&p["fieldsToMatchString"])}), none),

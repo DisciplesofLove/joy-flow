@@ -146,6 +146,7 @@ pub fn needs(wf: &Value) -> Value {
                 add(&mut folders, if s("to").contains("{{") { dir(s("to")) } else { s("to") });
             }
             "sys.command" => add(&mut programs, s("program")),
+            "code.python" => add(&mut programs, if s("python").is_empty() { "python3".into() } else { s("python") }),
             "ai.docs" | "ai.agent" => {
                 for f in crate::docs::folders_of(&p[if t == "ai.docs" { "folders" } else { "docs" }]) {
                     add(&mut folders, crate::docs::place(&f).to_string_lossy().to_string());

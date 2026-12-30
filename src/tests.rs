@@ -799,6 +799,10 @@ fn a_workflow_is_held_to_what_it_may_touch() {
     let allowed = json!({"program": "whoami"});
     assert!(run(&[start.clone(), ("c", "sys.command", allowed)], &["start>c"], true).is_ok());
     assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/cat", "args": ["/etc/hostname"]}))], &["start>c"], true).unwrap_err().contains("not allowed to run"));
+    // The Python step is a program too: it needs python3 on the list.
+    if crate::code::find_python("").is_ok() {
+        assert!(run(&[start.clone(), ("p", "code.python", json!({"code": "return [{'ok': True}]"}))], &["start>p"], true).unwrap_err().contains("not allowed to run the program python3"));
+    }
     assert!(run(&[start.clone(), ("g", "http.request", json!({"url": "https://evil.test/x"}))], &["start>g"], true).unwrap_err().contains("not allowed to reach evil.test"));
     assert!(run(&[start.clone(), ("a", "ai.ask", json!({"prompt": "hi"}))], &["start>a"], true).unwrap_err().contains("not allowed to use AI"));
     // Its own sealed sign-ins are never readable, even when the folder list is wide.

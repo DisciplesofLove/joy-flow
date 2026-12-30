@@ -82,7 +82,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 71 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 72 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -246,6 +246,17 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - The step's settings show the address to paste into the app, with a Copy button and where in the app it goes.
 - The app has to reach the address. Joy Flow answers on this computer only, so an app on the internet needs a public address that leads here: a tunnel, or a cloud workspace's own address (`JOYFLOW_ALLOW_HOST`).
 - The signature checks are tested against signatures worked out separately with Python. No real GitHub, Stripe, Shopify, Slack, GitLab or Telegram account has called it yet.
+
+### A Python step
+
+"Code (Python)" runs your Python on the items, beside the JavaScript step. It uses the Python installed on this computer (python3, python or py; or one you name, such as a virtual environment's), so `import pandas` works if you have pandas.
+
+- The code is the body of a function: `items` is the list of dicts, and you `return` a list. Per item, use `item` and return a dict, or change `item` and return nothing. `vars`, `trigger` and `index` are there; `print()` goes to the step's log.
+- A mistake comes back with its line in your code and, per item, which item it was. A time limit ends code that hangs.
+- It is not a closed box the way the JavaScript step is: Python can reach files, the network and programs. A workflow with permissions on must allow the program `python3`, and the builder's own test run stands in for it rather than running it.
+- Joy Flow does not carry Python inside it. Without Python 3 on the computer the step fails and says so.
+- Tested on Linux with Python 3.13. Not run on Windows or macOS yet.
+- A workflow file from n8n with Python code now arrives as this step, with a note about n8n's own names.
 
 ### A builder that tests its own work
 

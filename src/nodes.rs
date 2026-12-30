@@ -195,6 +195,12 @@ pub fn kinds() -> &'static Vec<Kind> {
             k("code.js", "Code (JavaScript)", "Data", "Your own JavaScript on the items. It runs in a closed box: no files, no network, no programs.", M, M, json!([
                 {"name": "mode", "label": "Run", "kind": "choice", "options": ["once for all items", "once per item"], "default": "once for all items"},
                 {"name": "code", "label": "Code", "kind": "code", "default": "// items is the list of items. Return a list of objects.\nreturn items.map(item => ({ ...item, checked: true }));", "help": "Per item: use item (or $json) and return an object. Also there: $input.all(), $vars, $trigger, console.log."}])),
+            k("code.python", "Code (Python)", "Data", "Your own Python on the items, run by the Python installed on this computer, with every package you have installed there (pandas, requests...). Unlike the JavaScript step this is not a closed box: the code can reach files, the network and programs, so a workflow with permissions on must allow the program python3.", M, M, json!([
+                {"name": "mode", "label": "Run", "kind": "choice", "options": ["once for all items", "once per item"], "default": "once for all items"},
+                {"name": "code", "label": "Code", "kind": "code", "default": "# items is the list of items (dicts). Return a list of dicts.\nreturn [{**item, \"checked\": True} for item in items]", "help": "Per item: use item and return a dict, or change item and return nothing. Also there: index, vars, trigger. print() goes to the step's log. import works for anything installed in this Python."},
+                {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 60},
+                {"name": "python", "label": "Python program (optional)", "kind": "text", "default": "", "help": "Empty = python3, python or py, whichever is found. Name another to use a virtual environment, for example ~/venvs/work/bin/python."},
+                {"name": "folder", "label": "Run in folder (optional)", "kind": "text", "default": ""}])),
             Kind { trigger: false, ..k("note", "Note", "Logic", "A note on the canvas. It does nothing.", NONE, NONE, json!([
                 {"name": "text", "label": "Note", "kind": "long", "default": "Write a note here."}])) },
             k("logic.stop", "Stop with an error", "Logic", "Ends the run as failed, with your message.", M, NONE, json!([
@@ -1162,6 +1168,22 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             let (r, log) = crate::code::run(&code, c.items(), None, &vars, &trigger)?;
             c.exec.log.extend(log);
             Ok(main(to_items(r)))
+        }
+        "code.python" => {
+            let named = c.text("python", 0)?;
+            let program = crate::code::find_python(&if named.trim().is_empty() { String::new() } else { path(&named).to_string_lossy().to_string() })?;
+            // Unnamed, it is allowed as "python3" whichever of python3, python and py was found.
+            crate::perms::program(c.exec, if named.trim().is_empty() { "python3" } else { &program })?;
+            let trigger = c.exec.trigger_items.first().cloned().unwrap_or(Value::Null);
+            let each = text(&c.raw("mode")) == "once per item";
+            let limit = Duration::from_secs_f64(c.num("timeout", 0)?.max(1.0));
+            let (r, log) = crate::code::python(&program, &text(&c.raw("code")), c.items(), each, &c.exec.vars.clone(), &trigger, &c.text("folder", 0)?, limit, &c.exec.stop)?;
+            c.exec.log.extend(log);
+            // Per item, each answer may itself be one item or a list of them.
+            Ok(main(match r {
+                Value::Array(a) if each => a.into_iter().flat_map(to_items).collect(),
+                r => to_items(r),
+            }))
         }
         "logic.approve" => {
             let id = store::new_id("a");

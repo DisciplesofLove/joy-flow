@@ -43,6 +43,79 @@ return JSON.stringify({{r: __r === undefined ? (__d.index === null ? items : ite
     Ok((unwrap(v["r"].clone()), log))
 }
 
+/// What Python is handed (with `-c`). It reads the items and your code from its input, runs
+/// the code as the body of a function, and writes one line of JSON after a marker; whatever
+/// the code printed is kept apart as its log.
+const PY: &str = r#"
+import sys, json, io, traceback
+d = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+out = sys.stdout
+log = io.StringIO()
+sys.stdout = log
+res = {}
+at = None
+try:
+    src = "def __step(items, item, index, vars, trigger):\n" + "".join("    " + l + "\n" for l in d["code"].splitlines()) + "    return None\n"
+    g = {"__name__": "__step__"}
+    exec(compile(src, "<your code>", "exec"), g)
+    items = d["items"]
+    if d["each"]:
+        r = []
+        for i in range(len(items)):
+            at = i
+            one = g["__step"](items, items[i], i, d["vars"], d["trigger"])
+            r.append(items[i] if one is None else one)
+    else:
+        r = g["__step"](items, items[0] if items else {}, 0, d["vars"], d["trigger"])
+        if r is None:
+            r = items
+    json.dumps(r, default=str)
+    res = {"r": r}
+except SyntaxError as e:
+    res = {"error": "%s (line %s of your code)" % (e.msg, (e.lineno or 1) - 1)}
+except BaseException as e:
+    line = None
+    for f in traceback.extract_tb(e.__traceback__):
+        if f.filename == "<your code>":
+            line = f.lineno - 1
+    res = {"error": "%s%s: %s%s" % ("" if at is None else "item %d: " % (at + 1), type(e).__name__, e, "" if line is None else " (line %d of your code)" % line)}
+res["log"] = log.getvalue()[:20000]
+out.buffer.write(("\n@@joyflow@@" + json.dumps(res, default=str)).encode("utf-8"))
+out.flush()
+"#;
+
+/// The Python on this computer: the one named, or the first of python3, python and (on
+/// Windows) py that answers as Python 3.
+pub fn find_python(named: &str) -> Result<String, String> {
+    let is3 = |p: &str| std::process::Command::new(p).args(["-c", "import sys; print(sys.version_info[0])"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "3").unwrap_or(false);
+    let named = named.trim();
+    if !named.is_empty() {
+        return if is3(named) { Ok(named.to_string()) } else { Err(format!("'{named}' is not a Python 3 on this computer.")) };
+    }
+    static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| ["python3", "python", "py"].into_iter().find(|p| is3(p)).map(String::from)).clone().ok_or_else(|| "Python 3 is not installed on this computer (python3, python and py were tried). Install it from python.org, or name its program in this step.".to_string())
+}
+
+/// The Python step. Unlike `run`, this is the computer's own Python: the code can use every
+/// package installed here, and also files, the network and programs, so it is asked for
+/// like any other program. `each` runs the code once per item, in one Python.
+#[allow(clippy::too_many_arguments)]
+pub fn python(program: &str, code: &str, items: &[Value], each: bool, vars: &Value, trigger: &Value, folder: &str, limit: std::time::Duration, stop: &std::sync::atomic::AtomicBool) -> Result<(Value, Vec<String>), String> {
+    let input = json!({"code": code, "items": items, "each": each, "vars": vars, "trigger": trigger}).to_string();
+    let done = crate::nodes::command(program, &["-c".to_string(), PY.to_string()], &input, folder, limit, stop)?;
+    let printed = crate::expr::text(&done["stdout"]);
+    let Some((_, answer)) = printed.rsplit_once("\n@@joyflow@@") else {
+        let said = crate::expr::text(&done["stderr"]);
+        return Err(format!("Python ended without an answer (code {}){}", done["code"], if said.trim().is_empty() { ".".to_string() } else { format!(": {}", said.trim().chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect::<String>()) }));
+    };
+    let v: Value = serde_json::from_str(answer).map_err(|e| format!("the code's result can't be read: {e}"))?;
+    let log: Vec<String> = crate::expr::text(&v["log"]).lines().take(200).map(String::from).collect();
+    if let Some(e) = v["error"].as_str() {
+        return Err(format!("the code failed: {e}{}", if log.is_empty() { String::new() } else { format!("\nIt had printed: {}", log.join(" / ").chars().take(300).collect::<String>()) }));
+    }
+    Ok((v["r"].clone(), log))
+}
+
 /// n8n code returns `[{json: {...}}]`: take the inside.
 fn unwrap(v: Value) -> Value {
     let wrapped = |o: &Value| o.as_object().map(|m| m.get("json").map(|j| j.is_object()).unwrap_or(false) && m.keys().all(|k| matches!(k.as_str(), "json" | "binary" | "pairedItem"))).unwrap_or(false);
@@ -70,5 +143,36 @@ mod tests {
         assert!(run("return nope.x;", &items, None, &Value::Null, &Value::Null).unwrap_err().contains("nope"));
         assert!(run("while (true) {}", &items, None, &Value::Null, &Value::Null).unwrap_err().contains("looped"));
         assert_eq!(run("return {f: typeof fetch, r: typeof require, p: typeof process, x: typeof XMLHttpRequest};", &items, None, &Value::Null, &Value::Null).unwrap().0, json!({"f": "undefined", "r": "undefined", "p": "undefined", "x": "undefined"}));
+    }
+
+    #[test]
+    fn python_runs_on_the_items_with_this_computer_s_python() {
+        let Ok(py) = find_python("") else {
+            eprintln!("no Python 3 here: the Python step is not tested");
+            return;
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let go = |code: &str, each: bool| python(&py, code, &[json!({"n": 1}), json!({"n": 2}), json!({"n": 3})], each, &json!({"k": "x"}), &json!({"from": "t"}), "", std::time::Duration::from_secs(20), &stop);
+        // Once for all: a list back, the standard library at hand, print() kept as the log.
+        let (r, log) = go("import statistics\nprint('got', len(items))\nreturn [{'mean': statistics.mean(i['n'] for i in items), 'v': vars['k'], 'from': trigger['from']}]", false).unwrap();
+        assert_eq!(r, json!([{"mean": 2, "v": "x", "from": "t"}]));
+        assert_eq!(log, ["got 3"]);
+        // Per item: return something new, or change the item and return nothing.
+        assert_eq!(go("return {'double': item['n'] * 2, 'at': index}", true).unwrap().0, json!([{"double": 2, "at": 0}, {"double": 4, "at": 1}, {"double": 6, "at": 2}]));
+        assert_eq!(go("item['seen'] = True", true).unwrap().0, json!([{"n": 1, "seen": true}, {"n": 2, "seen": true}, {"n": 3, "seen": true}]));
+        // Nothing returned for all items: the items pass on. Text with odd letters survives the trip.
+        assert_eq!(go("pass", false).unwrap().0, json!([{"n": 1}, {"n": 2}, {"n": 3}]));
+        assert_eq!(go("return [{'t': 'żółć ✓'}]", false).unwrap().0, json!([{"t": "żółć ✓"}]));
+        // Mistakes come back plainly, with the line and the item.
+        let e = go("x = 1\nreturn nope", false).unwrap_err();
+        assert!(e.contains("NameError") && e.contains("line 2 of your code"), "{e}");
+        let e = go("return 10 / (2 - item['n'])", true).unwrap_err();
+        assert!(e.contains("item 2: ZeroDivisionError"), "{e}");
+        assert!(go("return [", false).unwrap_err().contains("line 1 of your code"));
+        // sys.exit and a hang are both ended with a plain reason.
+        assert!(go("import sys\nsys.exit(3)", false).unwrap_err().contains("SystemExit"));
+        let slow = python(&py, "import time\ntime.sleep(30)", &[], false, &Value::Null, &Value::Null, "", std::time::Duration::from_secs(1), &stop).unwrap_err();
+        assert!(slow.contains("longer than 1 seconds"), "{slow}");
+        assert!(find_python("/no/such/python").is_err());
     }
 }
