@@ -297,7 +297,8 @@ Give "When a web address is called" a **price per call, in USDC**, and that work
 - JoyCreate's gateway is the address buyers call. It asks for the USDC, checks the payment, passes the call on with the pay key and the payer (`X-Joy-Payer`), and collects only when Joy Flow answers that the run ended well. A failed run costs the buyer nothing.
 - A paid call is always answered when the run has ended, even if the step says "at once". The run sees `$json.paid` (`usd`, `payer`); the pay key never reaches the run's data.
 - `GET /api/paid` lists what is for sale: path, price, workflow and its content ID.
-- **The JoyCreate side is not built yet.** Until its gateway passes calls on (`/v1/flows/PATH`), a priced address can only be reached with the pay key by hand. Nothing here has moved money, on a test network or a real one.
+- The gateway passes on only `Content-Type`, `Accept` and `Idempotency-Key` from the buyer. A call answered `duplicate` (the same Idempotency-Key again) is not charged. A buyer who pays only from credit has no payer address, so `$json.paid.payer` is empty then.
+- The JoyCreate side (the gateway's `/v1/flows/PATH`) is in joycreate-rust PR 523. It was tried against a real `joyflow serve` with a stand-in payment check. Nothing here has moved money, on a test network or a real one.
 
 ### A builder that tests its own work
 
