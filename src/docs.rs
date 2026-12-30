@@ -304,7 +304,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             crate::perms::ai(c.exec)?;
             let context = found.iter().enumerate().map(|(n, f)| format!("[{}] ({})\n{}", n + 1, text(&f["name"]), text(&f["text"]))).collect::<Vec<_>>().join("\n\n");
             let q = nodes::Chat { url: url.clone(), model: c.text("model", i)?, system: "Answer the question from the passages below only. Name the passages you used like [1]. If they don't hold the answer, say you don't know.\n\n".to_string() + &context, prompt: question.clone(), json: false, max_tokens: c.num("max_tokens", i)? as u64, temperature: 0.1, timeout: c.num("timeout", i)?, history: Vec::new() };
-            let (answer, info) = nodes::chat(&q, &cred)?;
+            let (answer, info) = nodes::chat_in(&c.exec.ai, &q, &cred)?;
             crate::expr::set_path(&mut item, "answer", json!(answer));
             item["ai"] = info;
         }

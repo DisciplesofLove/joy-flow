@@ -131,7 +131,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
                 return Err("Stopped.".into());
             }
             let q = Chat { url: url.clone(), model: c.text("model", i)?, system: system.clone(), prompt: prompt.clone(), json: true, max_tokens: c.num("max_tokens", i)? as u64, temperature: c.num("temperature", i)?, timeout: c.num("timeout", i)?, history: history.clone() };
-            let (said, _) = nodes::chat(&q, &cred)?;
+            let (said, _) = nodes::chat_in(&c.exec.ai, &q, &cred)?;
             let v = match nodes::json_in(&said) {
                 Ok(v) if v.is_object() => v,
                 // Plain words instead of JSON: that is the answer.

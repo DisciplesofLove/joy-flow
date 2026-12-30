@@ -82,7 +82,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 70 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 72 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -227,6 +227,55 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - A program can talk to it too: `POST /chat/PATH` with `{"message": "...", "session": "..."}` answers `{"ok", "reply", "session", "run"}`.
 - The template "A chat that checks before it answers" puts Guardrails between the chat and the local AI.
 
+### 126 templates to start from
+
+"Start from a template" (and `joyflow templates`) offers 126 ready-made workflows in 14 groups: Everyday, Files, Web, AI, Email, Sales, Support, Marketing, Money, Developer, Team, Home, Data and Safety. A box at the top finds them by what they do or the app they use ("slack", "invoice", "approval").
+
+- Each one arrives switched off, as an ordinary workflow to change to your needs.
+- The tests hold every template to the real step list: each setting is one its step has, each app action is one that app has with that action's values, it saves like a hand-made workflow, and it runs from start to end with every outside step stood in for.
+- Templates that use an app (Slack, Stripe, Shopify, HubSpot and so on) were not run against those services. The field names they read from an app's answer follow that app's own API and may need a touch after your first real run.
+- Most of them are written in `tools/make_templates.py`, which writes `src/templates_more.json`. To add one, add it there and run the script.
+
+### Instant app starts
+
+"When an app has something new" looks at the app every few minutes. For a start the moment something happens, let the app call you: on "When a web address is called", set **Calls are signed by** to GitHub, Stripe, Shopify, Slack, GitLab, Telegram, or "other" (an HMAC-SHA256 of the body in a header you name).
+
+- Every call must then carry that app's own signature, checked over the bytes exactly as they arrived (`src/signed.rs`). A wrong or missing signature gets 403 and starts nothing. Stripe and Slack sign the time too; a call more than five minutes old is refused.
+- A delivery the app sends twice (GitHub's delivery id, Stripe's event id, Shopify's webhook id, Slack's event id) starts one run.
+- Slack's "is this address yours?" question is answered by itself, after its signature is checked.
+- The step's settings show the address to paste into the app, with a Copy button and where in the app it goes.
+- The app has to reach the address. Joy Flow answers on this computer only, so an app on the internet needs a public address that leads here: a tunnel, or a cloud workspace's own address (`JOYFLOW_ALLOW_HOST`).
+- The signature checks are tested against signatures worked out separately with Python. No real GitHub, Stripe, Shopify, Slack, GitLab or Telegram account has called it yet.
+
+### A Python step
+
+"Code (Python)" runs your Python on the items, beside the JavaScript step. It uses the Python installed on this computer (python3, python or py; or one you name, such as a virtual environment's), so `import pandas` works if you have pandas.
+
+- The code is the body of a function: `items` is the list of dicts, and you `return` a list. Per item, use `item` and return a dict, or change `item` and return nothing. `vars`, `trigger` and `index` are there; `print()` goes to the step's log.
+- A mistake comes back with its line in your code and, per item, which item it was. A time limit ends code that hangs.
+- It is not a closed box the way the JavaScript step is: Python can reach files, the network and programs. A workflow with permissions on must allow the program `python3`, and the builder's own test run stands in for it rather than running it.
+- Joy Flow does not carry Python inside it. Without Python 3 on the computer the step fails and says so.
+- Tested on Linux with Python 3.13. Not run on Windows or macOS yet.
+- A workflow file from n8n with Python code now arrives as this step, with a note about n8n's own names.
+
+### A builder that tests its own work
+
+"Describe a workflow" (and `joyflow build`, `POST /api/build`, MCP `build_workflow`) does not hand over a workflow it has not tried.
+
+- The AI is asked for the steps and for one to three tests of them: a start item, what should run, what should not, words the result should hold.
+- Joy Flow runs those tests itself. Every step that reaches outside (a web request, a file, an email, the AI, a notification, an app) is stood in for by a sample item, so nothing is sent, written or spent while it is tried.
+- A failing test goes back to the AI with the reason, and it answers again (up to four tries in all, counting answers that were not a valid workflow).
+- What you get says how it went ("It passed its 2 tests"), and the tests stay on the workflow under Tests, ready for "Run the tests before this workflow is switched on". If tests still fail after the last try you get the workflow anyway, with a note saying so.
+
+### What the AI used, what it cost, how good it was
+
+Every AI step is counted, with nothing to set up.
+
+- **On each step and each run**: calls, tokens in and out, and the cost (`ai` in the run's record: `calls`, `tokens_in`, `tokens_out`, `tokens`, `cost`). The editor shows it when a run ends, and All runs adds it up per workflow and in total. A workflow called by another counts for the run that called it.
+- **Cost** is the service's own figure when it reports one, 0 for a model on this computer, and else comes from your price list (All runs, "AI prices"; `GET`/`PUT /api/ai-prices`: a model's name or part of it, with dollars per million tokens in and out). A call with no price known is shown as "not priced". Joy Flow ships no price list of its own, so nothing is guessed.
+- **An allowance**: "Most AI tokens in one run" (`settings.ai_tokens_per_run`). Once a run has used it, its next AI call is refused and the run fails, so a loop can't run up a bill.
+- **Scores**: the "Score an answer" step (`ai.score`) has the AI mark a text from 1 to 5 against what you ask of it, in plain words. The mark and its reason go on the item, marks under the pass mark go out of `low`, and All runs shows each workflow's average, so you can see whether a change made the answers better or worse.
+
 ### Guardrails
 
 The Guardrails step (`ai.guard`) checks text before it goes to an AI, a customer or another app. Its built-in checks run on this computer and need no model:
@@ -296,6 +345,8 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `DELETE /api/runs/RUN` | Remove it from the history. |
 | `GET /api/approvals`, `POST /api/approvals/ID` | Questions from "Wait for approval"; answer with `{"approve": true, "note": "..."}`. |
 | `GET /api/credentials`, `POST /api/credentials`, `POST /api/credentials/NAME/test`, `DELETE /api/credentials/NAME` | Saved sign-ins (connections). Secrets are sealed on disk and never sent back. |
+| `GET /api/ai-prices`, `PUT /api/ai-prices` | Your price list for AI models (dollars per million tokens in and out). |
+| `GET /api/ai-prices`, `PUT /api/ai-prices` | Your price list for AI models (dollars per million tokens in and out). |
 | `GET /api/variables`, `PUT /api/variables` | The `$vars` object. |
 | `POST /api/build` | `{"text": "plain words", "current": workflow?, "ai": connection?}` gives a workflow for the canvas (not saved). |
 | `GET /api/templates`, `POST /api/templates/ID/use` | Ready-made workflows. |
@@ -346,7 +397,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (88 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (90 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

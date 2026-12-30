@@ -4,6 +4,7 @@
 //! more about what it can't, connects and lays the steps out. Nothing is saved or switched
 //! on here: the person looks at the result on the canvas first.
 use crate::creds::Auth;
+use crate::expr::text;
 use crate::nodes::{self, Chat};
 use serde_json::{json, Map, Value};
 
@@ -32,6 +33,7 @@ Rules:
 - Inside settings, {{ $json.field }} reads a field of the incoming item, and {{ $("step name").json.field }} reads another step's result. A web request puts its answer in {{ $json.body }}; "Ask the local AI" puts its answer in {{ $json.answer }}.
 - Schedules: mode "daily" with time "HH:MM" (24-hour), mode "weekly" with time and days "mon,tue", or mode "every" with every (a number) and unit.
 - Prefer few steps. Do not invent steps the request does not need. A step never follows itself.
+- Add "tests": one to three checks that the workflow does what was asked, each {"name": "what it checks", "data": {<the item the start step gives>}, "pins": {"<step id>": [{<an item that step would give>}]}, "expect": {"steps": ["<ids that must run>"], "not_steps": ["<ids that must not run>"], "contains": "<words that must be in the result>"}}. Every step that reaches outside the workflow (a web request, a file, an email, the AI, a notification, an app) is NOT run in a test: give it a realistic item under "pins". Test each path of an If once. Leave out "contains" when unsure.
 - Picking the right step: one file's content = file.read (file.list only lists a folder's files). CSV text to rows = data.csv. Totals or counts per group = data.summary (settings field, how, group). Keep some items = data.filter. Two different paths = logic.if, then connect "id.true" and "id.false". Text tests are plain text, not patterns: op "ends with" with right ".pdf". Sorting text by meaning = ai.classify, then logic.if on {{ $json.category }}. A weekly schedule needs mode "weekly". Adding a line to a file = file.write with how "add to the end".
 Example request: every weekday at 8:30 fetch https://example.com/news.json and notify me with the headline
 Example answer: {"name": "Morning headline", "steps": [{"id": "s1", "type": "trigger.schedule", "name": "Weekdays 8:30", "params": {"mode": "weekly", "time": "08:30", "days": "mon,tue,wed,thu,fri"}, "after": []}, {"id": "s2", "type": "http.request", "name": "Get the news", "params": {"method": "GET", "url": "https://example.com/news.json"}, "after": ["s1"]}, {"id": "s3", "type": "sys.notify", "name": "Tell me", "params": {"title": "Headline", "body": "{{ $json.body.headline }}"}, "after": ["s2"]}]}
@@ -275,6 +277,47 @@ pub fn ai(connection: &str) -> Result<(String, Option<Auth>), String> {
 
 /// Builds (or, with `current`, changes) a workflow from a request in plain words.
 /// Returns {"workflow", "notes", "ai", "tries"}.
+const TRIES: usize = 4;
+
+/// Runs the tests the AI wrote for its own workflow and keeps them on it. Nothing outside
+/// is touched: every step that is not plain data or logic is stood in for, by the item the
+/// AI gave for it or an empty one. The answer is `cases::run_all`'s.
+pub fn prove(wf: &mut Value, plan: &Value) -> Value {
+    let outside: Vec<(String, String)> = wf["nodes"].as_array().into_iter().flatten().filter(|n| !crate::engine::harmless_type(n["type"].as_str().unwrap_or(""))).map(|n| (text(&n["id"]), text(&n["name"]))).collect();
+    let mut cases = Vec::new();
+    for (i, t) in plan["tests"].as_array().into_iter().flatten().filter(|t| t.is_object()).take(5).enumerate() {
+        let mut pins = serde_json::Map::new();
+        for (id, name) in &outside {
+            let given = t["pins"].get(id).or_else(|| t["pins"].get(name));
+            pins.insert(id.clone(), match given {
+                Some(Value::Array(a)) if a.iter().all(|x| x.is_object()) => Value::Array(a.clone()),
+                Some(o) if o.is_object() => json!([o]),
+                _ => json!([{}]),
+            });
+        }
+        let mut expect = serde_json::Map::new();
+        for k in ["status", "result", "contains", "steps", "not_steps"] {
+            if !t["expect"][k].is_null() {
+                expect.insert(k.into(), t["expect"][k].clone());
+            }
+        }
+        let name = t["name"].as_str().filter(|n| !n.trim().is_empty()).map(|n| n.trim().to_string()).unwrap_or_else(|| format!("Test {}", i + 1));
+        cases.push(json!({"name": name, "data": if t["data"].is_null() { json!({}) } else { t["data"].clone() }, "pins": pins, "expect": expect}));
+    }
+    wf["tests"] = Value::Array(cases);
+    // Tried under a name of its own, so the trial runs are not left in anyone's history.
+    let mut trial = wf.clone();
+    let id = crate::store::new_id("try");
+    trial["id"] = json!(id);
+    let r = crate::cases::run_all(&trial, None);
+    std::fs::remove_dir_all(crate::store::home().join("runs").join(&id)).ok();
+    r
+}
+
+fn failures(tested: &Value) -> Vec<String> {
+    tested["results"].as_array().into_iter().flatten().filter(|r| r["ok"] != true).map(|r| format!("The test \"{}\" fails: {}", text(&r["name"]), r["why"].as_array().into_iter().flatten().map(text).collect::<Vec<_>>().join(" "))).collect()
+}
+
 pub fn build(request: &str, current: Option<&Value>, connection: &str) -> Result<Value, String> {
     if request.trim().is_empty() {
         return Err("Say what the workflow should do.".into());
@@ -286,7 +329,7 @@ pub fn build(request: &str, current: Option<&Value>, connection: &str) -> Result
         None => format!("Request: {}", request.trim()),
     };
     let mut last_problems = Vec::new();
-    for attempt in 1..=3 {
+    for attempt in 1..=TRIES {
         let (answer, info) = nodes::chat(&Chat { history: Vec::new(), url: url.clone(), model: String::new(), system: system.clone(), prompt: prompt.clone(), json: true, max_tokens: 2500, temperature: 0.1, timeout: 900.0 }, &cred)?;
         let problems = match nodes::json_in(&answer) {
             Ok(plan) => match assemble(&plan) {
@@ -296,7 +339,20 @@ pub fn build(request: &str, current: Option<&Value>, connection: &str) -> Result
                         wf["id"] = c["id"].clone();
                         wf["settings"] = c["settings"].clone();
                     }
-                    return Ok(json!({"workflow": wf, "notes": notes, "ai": info, "tries": attempt}));
+                    // It is tried before it is handed over: its own tests run with every outside
+                    // step stood in for. A failure goes back to the AI while tries remain.
+                    let tested = prove(&mut wf, &plan);
+                    let failed = failures(&tested);
+                    if failed.is_empty() || attempt == TRIES {
+                        let mut notes = notes;
+                        if tested["tests"] == 0 {
+                            notes.push("The AI wrote no tests for it: try it yourself before you trust it.".into());
+                        } else if !failed.is_empty() {
+                            notes.push(format!("{} of its {} tests still fail. Open Tests to see why before you switch it on.", tested["failed"], tested["tests"]));
+                        }
+                        return Ok(json!({"workflow": wf, "notes": notes, "ai": info, "tries": attempt, "tested": tested}));
+                    }
+                    failed.into_iter().map(|f| format!("{f} (Either the steps are wrong or the test is: correct whichever it is.)")).collect()
                 }
                 Err(p) => p,
             },

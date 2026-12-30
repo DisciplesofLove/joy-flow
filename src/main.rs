@@ -52,8 +52,10 @@ mod perms;
 mod plugin;
 mod pg;
 mod sched;
+mod signed;
 mod store;
 mod tables;
+mod usage;
 mod templates;
 mod watch;
 #[cfg(test)]
@@ -396,6 +398,9 @@ fn real_main() -> Result<(), String> {
             let built = build::build(&arg(1)?, current.as_ref(), &ai)?;
             for n in built["notes"].as_array().into_iter().flatten() {
                 eprintln!("note: {}", expr::text(n));
+            }
+            if built["tested"]["tests"].as_u64().unwrap_or(0) > 0 {
+                eprintln!("tested: {} of its {} tests pass", built["tested"]["passed"], built["tested"]["tests"]);
             }
             if args.iter().any(|a| a == "--save") {
                 let mut w = built["workflow"].clone();

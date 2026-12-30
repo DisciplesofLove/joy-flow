@@ -799,6 +799,10 @@ fn a_workflow_is_held_to_what_it_may_touch() {
     let allowed = json!({"program": "whoami"});
     assert!(run(&[start.clone(), ("c", "sys.command", allowed)], &["start>c"], true).is_ok());
     assert!(run(&[start.clone(), ("c", "sys.command", json!({"program": "/bin/cat", "args": ["/etc/hostname"]}))], &["start>c"], true).unwrap_err().contains("not allowed to run"));
+    // The Python step is a program too: it needs python3 on the list.
+    if crate::code::find_python("").is_ok() {
+        assert!(run(&[start.clone(), ("p", "code.python", json!({"code": "return [{'ok': True}]"}))], &["start>p"], true).unwrap_err().contains("not allowed to run the program python3"));
+    }
     assert!(run(&[start.clone(), ("g", "http.request", json!({"url": "https://evil.test/x"}))], &["start>g"], true).unwrap_err().contains("not allowed to reach evil.test"));
     assert!(run(&[start.clone(), ("a", "ai.ask", json!({"prompt": "hi"}))], &["start>a"], true).unwrap_err().contains("not allowed to use AI"));
     // Its own sealed sign-ins are never readable, even when the folder list is wide.
@@ -1290,6 +1294,20 @@ fn the_editor_answers_a_named_front_door() {
         assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"hi\":\"Ann\""), "{r}");
     }
     assert!(call("POST", "/webhook/new-signup?token=pw-1", &host, "{\"name\":\"Ann\"}").contains("\"hi\":\"Ann\""));
+    // An address signed by GitHub: only a call with GitHub's signature over these very bytes starts a run.
+    let mut w = wf(&[("in", "trigger.webhook", json!({"path": "pushed", "signed_by": "GitHub", "signing_secret": "whsec_test"})), ("s", "data.set", json!({"fields": [{"name": "kind", "value": "{{ $json.body.type }}"}], "keep": false}))], &["in>s"]);
+    w["id"] = Value::Null;
+    w["active"] = json!(true);
+    let pushed = crate::expr::text(&store::save_workflow(w).unwrap()["id"]);
+    let body = r#"{"id":"evt_1","type":"invoice.paid"}"#;
+    let sig = "X-Hub-Signature-256: sha256=f1e372fddd5fdc2b7f7637fb477c1516b9a1fc65ab14dec08f4fa089b014922a\r\nX-GitHub-Delivery: d-1\r\n";
+    assert!(call("POST", "/webhook/pushed", &host, body).starts_with("HTTP/1.1 403"));
+    assert!(call("POST", "/webhook/pushed", &format!("{host}{sig}"), "{}").starts_with("HTTP/1.1 403"));
+    let r = call("POST", "/webhook/pushed", &format!("{host}{sig}"), body);
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"kind\":\"invoice.paid\""), "{r}");
+    // GitHub sends the same delivery again: it starts nothing more.
+    assert!(call("POST", "/webhook/pushed", &format!("{host}{sig}"), body).contains("duplicate"));
+    assert_eq!(store::runs(&pushed, 10).len(), 1);
     std::env::remove_var("JOYFLOW_ALLOW_HOST");
     engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
 }
@@ -2218,4 +2236,106 @@ fn a_chat_page_talks_to_a_workflow() {
     // Each message is a run, started by chat.
     let runs = store::runs(saved["id"].as_str().unwrap(), 20);
     assert!(runs.len() >= 7 && runs.iter().all(|r| r["mode"] == "chat"), "{runs:?}");
+}
+
+#[test]
+fn ai_use_is_counted_priced_and_scored() {
+    let _h = test_home("usage");
+    use crate::usage;
+    // What a call costs: the service's own figure, nothing on this computer, else your price list.
+    assert_eq!(usage::cost("https://api.example.com/v1/chat/completions", "big-1", 1000, 1000, &json!(0.0123)), Some(0.0123));
+    assert_eq!(usage::cost("http://127.0.0.1:33090/v1/chat/completions", "qwen", 5000, 5000, &Value::Null), Some(0.0));
+    assert_eq!(usage::cost("http://localhost:11434/v1", "qwen", 1, 1, &Value::Null), Some(0.0));
+    assert_eq!(usage::cost("https://api.example.com/v1", "big-1", 1000, 1000, &Value::Null), None);
+    assert!(usage::save_prices(&json!({"big": {"in": -1, "out": 2}})).is_err());
+    usage::save_prices(&json!({"Big": {"in": 2, "out": 10}, "big-1-mini": {"in": 0.5, "out": 1}})).unwrap();
+    assert_eq!(usage::cost("https://api.example.com/v1", "vendor/BIG-1", 1_000_000, 100_000, &Value::Null), Some(3.0));
+    assert_eq!(usage::cost("https://api.example.com/v1", "big-1-mini", 1_000_000, 1_000_000, &Value::Null), Some(1.5));
+    assert_eq!(usage::cost("https://127.0.0.1.evil.example/v1", "other", 10, 10, &Value::Null), None);
+
+    // A stand-in AI that reports its tokens: two answers, then a mark of 4 and a mark of 2.
+    let answers = ["Paris.", "No idea.", "{\"score\": 4, \"reason\": \"Right and short.\"}", "{\"score\": 2, \"reason\": \"Does not answer.\"}"];
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = fake_service(move |_| {
+        let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ("application/json".into(), json!({"model": "tiny", "choices": [{"message": {"content": answers[i.min(3)]}}], "usage": {"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40}}).to_string())
+    });
+    let url = format!("http://127.0.0.1:{port}");
+    let flow = |cap: u64| {
+        let mut w = wf(
+            &[
+                ("start", "trigger.manual", json!({"data": [{"q": "Capital of France?"}, {"q": "Capital of Atlantis?"}]})),
+                ("each", "logic.loop", json!({"size": 1})),
+                ("ask", "ai.ask", json!({"prompt": "{{ $json.q }}", "url": url, "into": "answer"})),
+                ("mark", "ai.score", json!({"text": "{{ $json.answer }}", "question": "{{ $json.q }}", "url": url, "least": 3})),
+            ],
+            &["start>ask", "ask>mark"],
+        );
+        w["nodes"].as_array_mut().unwrap().remove(1);
+        w["id"] = json!("wai");
+        w["name"] = json!("Asker");
+        w["settings"] = json!({"ai_tokens_per_run": cap});
+        w
+    };
+    let (record, r) = go(flow(0), vec![]);
+    let r = r.unwrap();
+    assert_eq!(record["status"], "success", "{record:#}");
+    // Four calls of 40 tokens, free because the model is on this computer; the marks average 3.
+    assert_eq!(record["ai"], json!({"calls": 4, "tokens_in": 120, "tokens_out": 40, "tokens": 160, "cost": 0.0, "scores": [4.0, 2.0], "score": 3.0}), "{record:#}");
+    assert_eq!((record["steps"][1]["ai"]["calls"].clone(), record["steps"][2]["ai"]["score"].clone()), (json!(2), json!(3.0)));
+    assert!(record["steps"][0].get("ai").is_none());
+    // The low mark goes out of its own output, with the reason.
+    assert_eq!((record["steps"][2]["out"]["main"].clone(), record["steps"][2]["out"]["low"].clone()), (json!(1), json!(1)));
+    assert!(r.iter().any(|i| i["score"] == 2 && i["score_reason"] == "Does not answer."), "{r:?}");
+
+    // The run board adds it up per workflow.
+    let s = store::run_stats(0);
+    assert_eq!(s["total"]["ai"], json!({"calls": 4, "tokens_in": 120, "tokens_out": 40, "tokens": 160, "cost": 0.0, "score": 3.0, "scored": 2}), "{s:#}");
+    assert_eq!(s["workflows"][0]["ai"]["tokens"], 160);
+
+    // An allowance of 50 tokens: the second call is let through at 40 used, the third refused.
+    let (record, _) = go(flow(50), vec![]);
+    assert!(record["error"].as_str().unwrap().contains("used its AI allowance (80 of 50 tokens)"), "{record:#}");
+    assert_eq!(record["ai"]["calls"], 2);
+}
+
+#[test]
+fn a_built_workflow_is_tried_and_fixed_before_it_is_handed_over() {
+    let _h = test_home("selftest");
+    let sent = store::home().join("mail-sent.txt");
+    // Asked for: big orders are written to a file, small ones are not. The first answer has the
+    // test the wrong way round against its own steps (it sends small orders), the second is right.
+    let plan = |op: &str| json!({"name": "Big orders", "steps": [
+        {"id": "s1", "type": "trigger.manual", "name": "An order", "params": {}},
+        {"id": "s2", "type": "logic.if", "name": "Big?", "params": {"left": "{{ $json.total }}", "op": op, "right": 100}, "after": ["s1"]},
+        {"id": "s3", "type": "file.write", "name": "Note it", "params": {"path": sent.to_string_lossy(), "content": "{{ $json.total }}", "how": "add to the end"}, "after": ["s2.true"]}],
+        "tests": [
+            {"name": "A big order is noted", "data": {"total": 250}, "pins": {"s3": [{"written": true}]}, "expect": {"steps": ["s3"], "contains": "written", "made_up": 1}},
+            {"name": "A small order is not", "data": {"total": 20}, "expect": {"not_steps": ["Note it"]}}]}).to_string();
+    let (port, prompts) = fake_ai(vec![plan("is less than"), plan("is greater than")]);
+    std::env::set_var("JOY_ENGINE_URL", format!("http://127.0.0.1:{port}"));
+    let built = crate::build::build("note orders over 100 in a file", None, "").unwrap();
+    assert_eq!(built["tries"], 2, "{built:#}");
+    assert_eq!((built["tested"]["tests"].clone(), built["tested"]["passed"].clone()), (json!(2), json!(2)), "{built:#}");
+    // The AI was told which tests failed and why.
+    let p = prompts.lock().unwrap().clone();
+    assert!(p[1].contains("A big order is noted") && p[1].contains("was expected to run, and did not") && p[1].contains("A small order is not"), "{}", p[1]);
+    assert!(p[0].contains("Add \\\"tests\\\""), "the AI is asked for tests");
+    // The tests stay on the workflow, with the outside step stood in for; nothing was written, no run is left behind.
+    let w = &built["workflow"];
+    assert_eq!(w["tests"][0]["pins"]["s3"], json!([{"written": true}]));
+    assert_eq!(w["tests"][1]["pins"]["s3"], json!([{}]), "a stand-in is added where the AI gave none");
+    assert!(w["tests"][0]["expect"].get("made_up").is_none());
+    assert!(!sent.exists());
+    assert!(store::runs("", 50).is_empty(), "{:?}", store::runs("", 50));
+    let saved = store::save_workflow(w.clone()).unwrap();
+    assert_eq!(crate::cases::run_all(&saved, None)["passed"], 2);
+
+    // Tests that never pass do not stop the workflow being handed over: the person is told.
+    let (port, _) = fake_ai(vec![plan("is less than")]);
+    std::env::set_var("JOY_ENGINE_URL", format!("http://127.0.0.1:{port}"));
+    let built = crate::build::build("note orders over 100 in a file", None, "").unwrap();
+    assert_eq!((built["tries"].clone(), built["tested"]["failed"].clone()), (json!(4), json!(2)));
+    assert!(built["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("2 of its 2 tests still fail")), "{built:#}");
+    assert!(!sent.exists());
 }
