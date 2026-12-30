@@ -14,6 +14,7 @@
 //!   joyflow export WORKFLOW             print a workflow
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
 //!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
+//!   joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy   signed run receipts
 //!   joyflow templates [ID]              the ready-made workflows; with an id, saves one
 //!   joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME
 //!   joyflow plugin [add FILE.wasm | remove NAME]          plug-in steps
@@ -51,6 +52,7 @@ mod peer;
 mod perms;
 mod plugin;
 mod pg;
+mod receipt;
 mod sched;
 mod signed;
 mod store;
@@ -243,6 +245,50 @@ fn real_main() -> Result<(), String> {
                     println!("signed and written to {file}");
                 }
                 None => println!("{pkg}"),
+            }
+            Ok(())
+        }
+        "receipt" => {
+            match arg(1)?.as_str() {
+                // The content ID of a workflow: the same on every computer that holds the same workflow.
+                "id" => println!("{}", receipt::content_id(&find(&arg(2)?)?)),
+                "name" => {
+                    pack::set_joy_name(&args.get(2).cloned().unwrap_or_default())?;
+                    println!("{}", pack::joy_name().map(|n| format!("receipts will say they are from {n} (the name is carried as said, not checked)")).unwrap_or_else(|| "receipts carry no .joy name".into()));
+                }
+                "check" => {
+                    let file = arg(2)?;
+                    let r: Value = serde_json::from_str(&std::fs::read_to_string(&file).map_err(|e| format!("can't read {file}: {e}"))?).map_err(|e| format!("{file} can't be read: {e}"))?;
+                    let data = match args.get(3) {
+                        Some(f) => Some(serde_json::from_str::<Value>(&std::fs::read_to_string(f).map_err(|e| format!("can't read {f}: {e}"))?).map_err(|e| format!("{f} can't be read: {e}"))?),
+                        None => None,
+                    };
+                    let c = receipt::check(&r, data.as_ref())?;
+                    let says = &c["says"];
+                    println!("sound: signed by {} and not changed since", expr::text(&c["signer"]));
+                    println!("  workflow  {}  {}", expr::text(&says["workflow"]["name"]), expr::text(&says["workflow"]["content_id"]));
+                    println!("  run       {}  {}  {} steps in {} ms, started {}", expr::text(&says["run"]), expr::text(&says["status"]), says["steps"], says["ms"], expr::text(&says["started"]));
+                    if let Some(n) = says["by"]["joy_name"].as_str() {
+                        println!("  says it is from {n} (the name is not checked)");
+                    }
+                    if let Some(m) = c["output_matches"].as_bool() {
+                        println!("  {}", if m { "the data given is the data this run gave" } else { "the data given is NOT the data this run gave" });
+                    }
+                }
+                run => {
+                    let r = store::find_run(run).ok_or("no run has that id")?;
+                    if r["receipt"].is_null() {
+                        return Err("that run has no receipt. Tick \"Keep a signed receipt of each run\" in the workflow's Settings; runs after that have one.".into());
+                    }
+                    let text = serde_json::to_string_pretty(&r["receipt"]).unwrap_or_default();
+                    match args.get(2) {
+                        Some(file) => {
+                            std::fs::write(file, text).map_err(|e| format!("can't write {file}: {e}"))?;
+                            println!("written to {file}");
+                        }
+                        None => println!("{text}"),
+                    }
+                }
             }
             Ok(())
         }
@@ -455,6 +501,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
+            println!("  joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy");
             println!("  joyflow steps                       the kinds of step");
             println!("  joyflow signin list | set NAME KIND field=value... | remove NAME");
             println!("  joyflow build 'what it should do' [--save] [--change WORKFLOW] [--ai CONNECTION]   make a workflow from plain words");

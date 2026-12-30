@@ -491,6 +491,19 @@ fn api(req: &Req) -> Api {
             Ok((200, store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64)))
         }
         ("GET", ["runs", id]) => store::find_run(id).map(|r| (200, r)).ok_or(missing("run")),
+        ("GET", ["runs", id, "receipt"]) => {
+            let r = store::find_run(id).ok_or(missing("run"))?;
+            if r["receipt"].is_null() {
+                return Err((404, "This run has no receipt. Tick \"Keep a signed receipt of each run\" in the workflow's Settings; runs after that have one.".into()));
+            }
+            Ok((200, r["receipt"].clone()))
+        }
+        ("POST", ["receipts", "check"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let receipt = if b["receipt"].is_object() { b["receipt"].clone() } else { b.clone() };
+            crate::receipt::check(&receipt, b.get("output").filter(|o| !o.is_null())).map(|c| (200, c)).map_err(bad)
+        }
+        ("GET", ["workflows", id, "content-id"]) => store::workflow(id).map(|w| (200, json!({"content_id": crate::receipt::content_id(&w)}))).ok_or(missing("workflow")),
         ("POST", ["runs", id, "stop"]) => Ok((200, json!({"stopping": engine::stop(id)}))),
         ("DELETE", ["runs", id]) => {
             if store::delete_run(id) {

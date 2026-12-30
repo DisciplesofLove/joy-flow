@@ -2339,3 +2339,25 @@ fn a_built_workflow_is_tried_and_fixed_before_it_is_handed_over() {
     assert!(built["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("2 of its 2 tests still fail")), "{built:#}");
     assert!(!sent.exists());
 }
+
+#[test]
+fn a_workflow_that_keeps_receipts_signs_each_run() {
+    let _h = test_home("receipts");
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("s", "data.set", json!({"fields": [{"name": "total", "value": "{{ $json.n * 2 }}"}], "keep": false}))], &["start>s"]);
+    // Without the setting a run has no receipt.
+    assert!(go(w.clone(), vec![json!({"n": 4})]).0["receipt"].is_null());
+    w["settings"] = json!({"receipts": true});
+    let (record, result) = go(w.clone(), vec![json!({"n": 21})]);
+    let out = result.unwrap();
+    let c = crate::receipt::check(&record["receipt"], Some(&json!(out))).unwrap();
+    assert_eq!((c["sound"].as_bool(), c["mine"].as_bool(), c["output_matches"].as_bool(), c["says"]["status"].as_str(), c["says"]["steps"].as_u64()), (Some(true), Some(true), Some(true), Some("success"), Some(2)));
+    assert_eq!(c["says"]["workflow"]["content_id"], json!(crate::receipt::content_id(&w)));
+    assert_eq!(c["says"]["run"], record["id"]);
+    // Another run's data does not fit this receipt.
+    assert_eq!(crate::receipt::check(&record["receipt"], Some(&json!([{"total": 8}]))).unwrap()["output_matches"], false);
+    // A failed run gets a receipt too, saying so, with no output.
+    let mut bad = wf(&[("start", "trigger.manual", json!({})), ("x", "logic.stop", json!({"message": "no"}))], &["start>x"]);
+    bad["settings"] = json!({"receipts": true});
+    let says = crate::receipt::check(&go(bad, vec![]).0["receipt"], None).unwrap()["says"].clone();
+    assert_eq!((says["status"].as_str(), says["output_mark"].is_null()), (Some("error"), true));
+}

@@ -538,6 +538,14 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         Err(e) if exec.stopped() => exec.record("stopped", Some(e), None),
         Err(e) => exec.record("error", Some(e), None),
     };
+    // A signed receipt, for a workflow that keeps them, once the run has ended one way or another.
+    let mut record = record;
+    if exec.depth == 0 && !parked && exec.wf["settings"]["receipts"] == true {
+        match crate::receipt::make(&record, &exec.wf, &exec.trigger_items, result.as_ref().ok().map(|i| i.as_slice())) {
+            Ok(r) => record["receipt"] = r,
+            Err(e) => eprintln!("joyflow: no receipt for run {}: {e}", exec.run_id),
+        }
+    }
     // A webhook that is still waiting gets the result (or the failure).
     if let Some(tx) = exec.respond.take() {
         let _ = tx.send(match &result {
