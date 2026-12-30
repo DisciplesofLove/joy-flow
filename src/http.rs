@@ -82,6 +82,7 @@ fn send(mut stream: &TcpStream, status: u16, kind: &str, extra: &[(String, Strin
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        429 => "Too Many Requests",
         _ => "Status",
     };
     let mut head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n", body.len());
@@ -118,7 +119,8 @@ pub fn serve(port: u16, open: bool) -> Result<(), String> {
     crate::oauth::PORT.store(port, Ordering::Relaxed);
     let stale = store::close_stale_runs();
     engine::SERVING.store(true, Ordering::Relaxed);
-    eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time)") } else { String::new() });
+    let carried = engine::carry_on_stopped();
+    eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time, {carried} carry on)") } else { String::new() });
     std::thread::Builder::new().name("clock".into()).spawn(|| sched::run_forever()).map_err(|e| e.to_string())?;
     for stream in listener.incoming().flatten() {
         let _ = std::thread::Builder::new().name("web".into()).stack_size(1 << 20).spawn(move || {
@@ -598,7 +600,27 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let at_once = node["params"]["respond"] == "at once";
     let (tx, rx) = std::sync::mpsc::channel();
     let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
-    let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "webhook".into(), data, respond: if at_once { None } else { Some(tx) }, depth: 0 , resume: None });
+    // The same key sent again within a day starts nothing: the caller hears of the first run.
+    let key = req.headers.get("idempotency-key").or_else(|| req.headers.get("x-idempotency-key")).map(|k| k.trim().to_string()).filter(|k| !k.is_empty() && k.len() <= 200);
+    let wid = text(&wf["id"]);
+    // A call seen before is answered before the starts are counted: it starts nothing.
+    if let Some(run) = key.as_ref().and_then(|k| engine::seen_call(&wid, k)) {
+        return reply(stream, 200, &json!({"run": run, "status": "duplicate"}));
+    }
+    if let Err(e) = engine::admit(&wf) {
+        return fail(stream, 429, &e);
+    }
+    let start = Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "webhook".into(), data, respond: if at_once { None } else { Some(tx) }, depth: 0, resume: None };
+    let run = match key {
+        Some(k) => {
+            let (run, fresh) = engine::once(&wid, &k, || engine::spawn(start));
+            if !fresh {
+                return reply(stream, 200, &json!({"run": run, "status": "duplicate"}));
+            }
+            run
+        }
+        None => engine::spawn(start),
+    };
     if at_once {
         return reply(stream, 202, &json!({"run": run, "status": "started"}));
     }
@@ -699,6 +721,9 @@ fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
         });
     }
     item.insert("sent".into(), json!(crate::clock::iso(crate::clock::now_ms())));
+    if engine::admit(&wf).is_err() {
+        return send(stream, 429, "text/html; charset=utf-8", &[], page(&title, &format!("<h1>{}</h1><p>This form is busy just now. Please go back and send it again in a minute.</p>", html(&title))).as_bytes());
+    }
     let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "form".into(), data: vec![Value::Object(item)], ..Default::default() });
     send(stream, 200, "text/html; charset=utf-8", &[("X-Joy-Run".into(), run)], page(&title, &format!("<h1>{}</h1><p>{}</p>", html(&title), html(&p("thanks", "Thank you.")))).as_bytes());
 }

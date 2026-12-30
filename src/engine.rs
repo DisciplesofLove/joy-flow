@@ -58,6 +58,10 @@ pub struct Resume {
     pub only: bool,
     pub started: Option<i64>,
     pub trigger_items: Option<Items>,
+    /// Times the run was carried on after Joy Flow stopped in the middle of it.
+    pub carried_on: u64,
+    /// What "Answer / Return" had set before the stop.
+    pub result: Option<Items>,
 }
 
 /// True while `joyflow serve` runs: long waits are then set aside on disk, not slept through.
@@ -84,6 +88,8 @@ pub struct Exec {
     /// Lines a step wants shown with its record (a code step's console.log).
     pub log: Vec<String>,
     pub only: bool,
+    /// How many times this run was carried on after Joy Flow stopped in the middle of it.
+    carried_on: u64,
     started: i64,
     began: Instant,
     deadline: Option<Instant>,
@@ -299,6 +305,8 @@ impl Exec {
         let mut last: Option<String> = None;
         let mut count = 0u64;
         let mut saved = Instant::now();
+        // When the run's place was last written down (see `note_place`).
+        let mut noted: Option<Instant> = None;
         loop {
             let (id, outs) = match done.take() {
                 // A step set aside that gave up (an approval nobody answered, set to fail).
@@ -320,6 +328,10 @@ impl Exec {
                     count += 1;
                     if count > max_steps {
                         return Err(format!("Stopped after {max_steps} steps: the workflow seems to go round in circles. (Raise the limit in the workflow's settings if this is wanted.)"));
+                    }
+                    if self.keeps_place() && (noted.map_or(true, |t| t.elapsed() > Duration::from_millis(250)) || !self.harmless(&id)) {
+                        noted = Some(Instant::now());
+                        self.note_place(&id, &inputs, &queue, &waiting);
                     }
                     let outs = self.step(&id, &inputs)?;
                     if let Some(park) = self.park.take() {
@@ -388,6 +400,37 @@ impl Exec {
         Ok(last.and_then(|l| self.outputs.get(&l)).map(|p| p.iter().flat_map(|(_, i)| i.iter().cloned()).collect()).unwrap_or_default())
     }
 
+    /// True for a run whose place is written down as it goes, so that it can carry on if
+    /// Joy Flow stops in the middle of it: a whole run under `joyflow serve`, unless the
+    /// workflow's settings say to leave such a run stopped (`after_stop: "leave"`).
+    fn keeps_place(&self) -> bool {
+        self.depth == 0 && !self.only && SERVING.load(Ordering::Relaxed) && self.wf["settings"]["after_stop"] != "leave"
+    }
+
+    /// A step that changes nothing outside the run: doing it twice does no harm, so the
+    /// run's place need not be written down just for it.
+    fn harmless(&self, id: &str) -> bool {
+        let t = self.node(id).map(|n| crate::expr::text(&n["type"])).unwrap_or_default();
+        t.starts_with("data.") && t != "data.memory" && t != "data.dedupe" || matches!(t.as_str(), "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
+    }
+
+    /// Writes down where the run is: what the steps so far gave and what is next, `id`
+    /// first. If Joy Flow stops before the run ends, it carries on from here at the next
+    /// start (`carry_on_stopped`), so the step that was going is done again.
+    fn note_place(&self, id: &str, inputs: &HashMap<String, Items>, queue: &VecDeque<(String, HashMap<String, Items>)>, waiting: &Waiting) {
+        let ports = |p: &Ports| Value::Array(p.iter().map(|(k, v)| json!([k, v])).collect());
+        let list = |w: &Waiting| Value::Array(w.iter().map(|(k, v)| json!([k, v])).collect());
+        let mut q: Waiting = vec![(id.to_string(), inputs.clone())];
+        q.extend(queue.iter().cloned());
+        let file = json!({
+            "run": self.run_id, "workflow": self.wf, "mode": self.mode, "node": id,
+            "outputs": self.outputs.iter().map(|(k, v)| (k.clone(), ports(v))).collect::<Map<String, Value>>(),
+            "loops": self.loops, "steps": self.steps, "queue": list(&q), "waiting": list(waiting),
+            "trigger_items": self.trigger_items, "started": self.started, "carried_on": self.carried_on, "result": self.result,
+        });
+        store::write_json(&place_file(&self.run_id), &file).ok();
+    }
+
     fn record(&self, status: &str, error: Option<&str>, result: Option<&Items>) -> Value {
         let mut r = json!({
             "id": self.run_id, "workflow_id": self.wf["id"], "workflow_name": self.wf["name"], "mode": self.mode, "status": status,
@@ -397,6 +440,9 @@ impl Exec {
         });
         if self.only {
             r["partial"] = json!(true);
+        }
+        if self.carried_on > 0 {
+            r["carried_on"] = json!(self.carried_on);
         }
         if status != "running" && status != "waiting" {
             r["finished"] = json!(crate::clock::iso(crate::clock::now_ms()));
@@ -442,12 +488,13 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         secrets: Vec::new(),
         revealed: Mutex::new(Vec::new()),
         respond: start.respond,
-        result: None,
+        result: resume.as_mut().and_then(|r| r.result.take()),
         trigger_items: given.unwrap_or(if start.data.is_empty() { vec![json!({})] } else { start.data }),
         vars: store::variables(),
         park: None,
         log: Vec::new(),
         only: resume.as_ref().map(|r| r.only).unwrap_or(false),
+        carried_on: resume.as_ref().map(|r| r.carried_on).unwrap_or(0),
         started: resume.as_ref().and_then(|r| r.started).unwrap_or_else(crate::clock::now_ms),
         began: Instant::now(),
         deadline: timeout.map(|t| Instant::now() + Duration::from_secs(t)),
@@ -462,6 +509,10 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
             exec.go(vec![(t, HashMap::from([("main".to_string(), data)]))], Vec::new(), None)
         }),
     };
+    // The run is over (or set aside, which has its own file): its place is no longer needed.
+    if exec.depth == 0 && !exec.only {
+        let _ = std::fs::remove_file(place_file(&exec.run_id));
+    }
     let parked = matches!(&result, Err(e) if e == PARKED);
     let result = if parked { Err("Waiting (a long wait or an approval). It carries on by itself.".to_string()) } else { result };
     let record = match &result {
@@ -531,8 +582,66 @@ pub fn carry_on(file: &std::path::Path, p: &Value, ports: Ports) -> String {
         only: false,
         started: p["started"].as_i64(),
         trigger_items: p["trigger_items"].as_array().cloned(),
+        carried_on: p["carried_on"].as_u64().unwrap_or(0),
+        result: None,
     };
     spawn_as(Start { workflow: p["workflow"].clone(), mode: crate::expr::text(&p["mode"]), resume: Some(resume), ..Default::default() }, Some(run_id))
+}
+
+/// Where a run's place is written down while it goes.
+fn place_file(run_id: &str) -> std::path::PathBuf {
+    store::home().join("going").join(format!("{run_id}.json"))
+}
+
+/// A run is carried on after a stop at most this many times: one that takes Joy Flow down
+/// with it each time must not do so for ever.
+const CARRY_ON_TIMES: u64 = 3;
+
+/// At the start of `joyflow serve`: the runs that were going when Joy Flow last stopped
+/// (a crash, a power cut, a restart) carry on from the step they were on, under the same
+/// run id. Call it after `store::close_stale_runs`. Returns how many carry on.
+pub fn carry_on_stopped() -> usize {
+    let mut n = 0;
+    for e in std::fs::read_dir(store::home().join("going")).into_iter().flatten().flatten() {
+        let p = store::read_json(&e.path());
+        let _ = std::fs::remove_file(e.path());
+        let Some(p) = p else { continue };
+        let run_id = crate::expr::text(&p["run"]);
+        let times = p["carried_on"].as_u64().unwrap_or(0);
+        // Only a run the last engine left unfinished: one stopped by hand, or finished a
+        // moment before its file was cleared away, stays as it is.
+        let Some(mut run) = store::find_run(&run_id).filter(|r| r["status"] == "interrupted") else { continue };
+        if times >= CARRY_ON_TIMES {
+            run["error"] = json!(format!("Joy Flow stopped {} times while this run was going, so it was not started again.", times + 1));
+            store::save_run(&run).ok();
+            continue;
+        }
+        let resume = Resume {
+            outputs: p["outputs"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), ports_from(v))).collect()).unwrap_or_default(),
+            loops: p["loops"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
+            steps: p["steps"].as_array().cloned().unwrap_or_default(),
+            queue: waiting_from(&p["queue"]),
+            waiting: waiting_from(&p["waiting"]),
+            started: p["started"].as_i64(),
+            trigger_items: p["trigger_items"].as_array().cloned(),
+            carried_on: times + 1,
+            result: p["result"].as_array().cloned(),
+            ..Default::default()
+        };
+        if resume.queue.is_empty() {
+            continue;
+        }
+        // Until its turn comes the history shows it as waiting to run, not as cut short.
+        run["status"] = json!("queued");
+        if let Some(o) = run.as_object_mut() {
+            o.remove("error");
+            o.remove("finished");
+        }
+        store::save_run(&run).ok();
+        spawn_as(Start { workflow: p["workflow"].clone(), mode: crate::expr::text(&p["mode"]), resume: Some(resume), ..Default::default() }, Some(run_id));
+        n += 1;
+    }
+    n
 }
 
 /// What a saved run's steps gave, by step id (only the part kept in the history), and
@@ -688,6 +797,9 @@ pub fn happened(event: &str, summary: &str, details: &Value) -> Vec<String> {
                 }
                 mine.push(now);
             }
+            if admit(&w).is_err() {
+                continue;
+            }
             runs.push(spawn(Start { workflow: w.clone(), trigger: n["id"].as_str().map(String::from), mode: "event".into(), data: vec![data.clone()], respond: None, depth: 0, resume: None }));
         }
     }
@@ -699,6 +811,8 @@ pub fn happened(event: &str, summary: &str, details: &Value) -> Vec<String> {
 struct Going {
     workflow: String,
     stop: Arc<AtomicBool>,
+    /// False while the run waits its turn.
+    working: bool,
 }
 
 struct Pool {
@@ -731,16 +845,21 @@ pub fn spawn_as(start: Start, run_id: Option<String>) -> String {
     if fresh {
         store::save_run(&json!({"id": run_id, "workflow_id": wid, "workflow_name": start.workflow["name"], "mode": start.mode, "status": "queued", "started": crate::clock::iso(crate::clock::now_ms()), "steps": []})).ok();
     }
-    pool().going.lock().unwrap().0.insert(run_id.clone(), Going { workflow: wid, stop: stop.clone() });
+    // "Most runs of this workflow at once" (settings.at_once): the ones over it wait their turn.
+    let at_once = start.workflow["settings"]["at_once"].as_u64().filter(|n| *n > 0).map(|n| n as usize);
+    pool().going.lock().unwrap().0.insert(run_id.clone(), Going { workflow: wid.clone(), stop: stop.clone(), working: false });
     let id = run_id.clone();
     let work = move || {
         let p = pool();
         {
             let mut g = p.going.lock().unwrap();
-            while g.1 >= max_runs() {
+            while g.1 >= max_runs() || at_once.is_some_and(|n| g.0.values().filter(|r| r.working && r.workflow == wid).count() >= n) {
                 g = p.free.wait(g).unwrap();
             }
             g.1 += 1;
+            if let Some(me) = g.0.get_mut(&id) {
+                me.working = true;
+            }
         }
         if stop.load(Ordering::Relaxed) {
             store::save_run(&json!({"id": id, "workflow_id": start.workflow["id"], "workflow_name": start.workflow["name"], "mode": start.mode, "status": "stopped", "error": "Stopped before it began.", "steps": []})).ok();
@@ -769,6 +888,54 @@ pub fn going() -> Vec<(String, String)> {
 
 pub fn is_going(workflow: &str) -> bool {
     pool().going.lock().unwrap().0.values().any(|g| g.workflow == workflow)
+}
+
+/// "Most starts a minute" (settings.per_minute): says no to a start by a trigger (a web
+/// call, a form, a schedule, an event) once the workflow has had that many in the last
+/// minute. Runs started by hand are not counted.
+pub fn admit(wf: &Value) -> Result<(), String> {
+    let Some(most) = wf["settings"]["per_minute"].as_u64().filter(|n| *n > 0) else { return Ok(()) };
+    static STARTS: OnceLock<Mutex<HashMap<String, VecDeque<Instant>>>> = OnceLock::new();
+    let mut all = STARTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mine = all.entry(crate::expr::text(&wf["id"])).or_default();
+    while mine.front().is_some_and(|t| t.elapsed() >= Duration::from_secs(60)) {
+        mine.pop_front();
+    }
+    if mine.len() as u64 >= most {
+        return Err(format!("This workflow takes at most {most} starts a minute. Try again in a little while."));
+    }
+    mine.push_back(Instant::now());
+    Ok(())
+}
+
+/// How long a call's key is remembered.
+const KEY_KEPT_MS: i64 = 24 * 3_600_000;
+
+/// A caller that sends the same key twice (the `Idempotency-Key` header: a payment
+/// service trying again, a double click) starts one run only. Returns the run's id and
+/// whether it was started now; `start` is called only for a key not seen in the last day.
+/// Kept in `calls/WORKFLOW.json`, so it holds across a restart.
+pub fn once(workflow: &str, key: &str, start: impl FnOnce() -> String) -> (String, bool) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = store::home().join("calls").join(format!("{workflow}.json"));
+    let now = crate::clock::now_ms();
+    let mut seen = store::read_json(&file).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    seen.retain(|_, v| now - v["at"].as_i64().unwrap_or(0) < KEY_KEPT_MS);
+    if let Some(run) = seen.get(key).and_then(|v| v["run"].as_str()) {
+        return (run.to_string(), false);
+    }
+    let run = start();
+    seen.insert(key.to_string(), json!({"run": run, "at": now}));
+    store::write_json(&file, &Value::Object(seen)).ok();
+    (run, true)
+}
+
+/// The run a key started in the last day, if any (see `once`).
+pub fn seen_call(workflow: &str, key: &str) -> Option<String> {
+    let seen = store::read_json(&store::home().join("calls").join(format!("{workflow}.json")))?;
+    let v = seen.get(key)?;
+    (crate::clock::now_ms() - v["at"].as_i64().unwrap_or(0) < KEY_KEPT_MS).then(|| crate::expr::text(&v["run"]))
 }
 
 /// Does `work` for every job on up to `at_once` threads; answers come back in order.
