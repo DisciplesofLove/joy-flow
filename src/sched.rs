@@ -16,6 +16,9 @@ fn fire(w: &Value, node: &Value, mode: &str, data: Vec<Value>) -> Option<String>
     if w["settings"]["one_at_a_time"] == true && engine::is_going(id) {
         return None;
     }
+    if engine::admit(w).is_err() {
+        return None;
+    }
     Some(engine::spawn(Start { workflow: w.clone(), trigger: node["id"].as_str().map(String::from), mode: mode.into(), data, respond: None, depth: 0 , resume: None }))
 }
 

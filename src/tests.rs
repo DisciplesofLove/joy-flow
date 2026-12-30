@@ -1752,3 +1752,60 @@ fn a_run_carries_on_after_joy_flow_stops() {
     assert_eq!(rec["status"], "success");
     assert!(std::fs::read_dir(store::home().join("going")).map(|d| d.count()).unwrap_or(0) == 0);
 }
+
+#[test]
+fn a_workflow_keeps_to_its_limits() {
+    let _h = test_home("limits");
+    // Most runs at once: three starts of a workflow that takes 0.4 s, one at a time.
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("slow", "logic.wait", json!({"seconds": 0.4}))], &["start>slow"]);
+    w["id"] = json!("wlimit");
+    w["settings"] = json!({"at_once": 1});
+    let t0 = std::time::Instant::now();
+    let ids: Vec<String> = (0..3).map(|_| engine::spawn(Start { workflow: w.clone(), ..Default::default() })).collect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let going = ids.iter().filter(|i| store::find_run(i).map_or(false, |r| r["status"] == "running")).count();
+    assert_eq!(going, 1, "only one works, the others wait their turn");
+    for i in &ids {
+        assert_eq!(wait_for_run(i)["status"], "success");
+    }
+    assert!(t0.elapsed() >= std::time::Duration::from_millis(1150), "they ran one after another: {:?}", t0.elapsed());
+    // Without the limit they run side by side.
+    w["settings"] = json!({});
+    let t0 = std::time::Instant::now();
+    let ids: Vec<String> = (0..2).map(|_| engine::spawn(Start { workflow: w.clone(), ..Default::default() })).collect();
+    for i in &ids {
+        wait_for_run(i);
+    }
+    assert!(t0.elapsed() < std::time::Duration::from_millis(790), "{:?}", t0.elapsed());
+
+    // Most starts a minute.
+    w["settings"] = json!({"per_minute": 2});
+    assert!(engine::admit(&w).is_ok());
+    assert!(engine::admit(&w).is_ok());
+    assert!(engine::admit(&w).unwrap_err().contains("at most 2 starts a minute"));
+    let mut other = w.clone();
+    other["id"] = json!("wother");
+    assert!(engine::admit(&other).is_ok(), "each workflow is counted by itself");
+    other["settings"] = json!({});
+    for _ in 0..50 {
+        assert!(engine::admit(&other).is_ok());
+    }
+
+    // The same key twice starts one run; another key, or another workflow, starts its own.
+    let mut started = 0;
+    let (a, fresh) = engine::once("wlimit", "pay-1", || { started += 1; "r1".to_string() });
+    assert!(fresh && a == "r1");
+    let (b, fresh) = engine::once("wlimit", "pay-1", || { started += 1; "r2".to_string() });
+    assert!(!fresh && b == "r1");
+    assert!(engine::once("wlimit", "pay-2", || { started += 1; "r3".to_string() }).1);
+    assert!(engine::once("wother", "pay-1", || { started += 1; "r4".to_string() }).1);
+    assert_eq!(started, 3);
+    assert_eq!(engine::seen_call("wlimit", "pay-1").as_deref(), Some("r1"));
+    assert_eq!(engine::seen_call("wlimit", "pay-9"), None);
+    // A key older than a day is forgotten.
+    let file = store::home().join("calls").join("wlimit.json");
+    let mut seen = store::read_json(&file).unwrap();
+    seen["pay-1"]["at"] = json!(crate::clock::now_ms() - 25 * 3_600_000);
+    store::write_json(&file, &seen).unwrap();
+    assert!(engine::once("wlimit", "pay-1", || "r5".to_string()).1);
+}

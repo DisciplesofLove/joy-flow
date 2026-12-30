@@ -797,6 +797,9 @@ pub fn happened(event: &str, summary: &str, details: &Value) -> Vec<String> {
                 }
                 mine.push(now);
             }
+            if admit(&w).is_err() {
+                continue;
+            }
             runs.push(spawn(Start { workflow: w.clone(), trigger: n["id"].as_str().map(String::from), mode: "event".into(), data: vec![data.clone()], respond: None, depth: 0, resume: None }));
         }
     }
@@ -808,6 +811,8 @@ pub fn happened(event: &str, summary: &str, details: &Value) -> Vec<String> {
 struct Going {
     workflow: String,
     stop: Arc<AtomicBool>,
+    /// False while the run waits its turn.
+    working: bool,
 }
 
 struct Pool {
@@ -840,16 +845,21 @@ pub fn spawn_as(start: Start, run_id: Option<String>) -> String {
     if fresh {
         store::save_run(&json!({"id": run_id, "workflow_id": wid, "workflow_name": start.workflow["name"], "mode": start.mode, "status": "queued", "started": crate::clock::iso(crate::clock::now_ms()), "steps": []})).ok();
     }
-    pool().going.lock().unwrap().0.insert(run_id.clone(), Going { workflow: wid, stop: stop.clone() });
+    // "Most runs of this workflow at once" (settings.at_once): the ones over it wait their turn.
+    let at_once = start.workflow["settings"]["at_once"].as_u64().filter(|n| *n > 0).map(|n| n as usize);
+    pool().going.lock().unwrap().0.insert(run_id.clone(), Going { workflow: wid.clone(), stop: stop.clone(), working: false });
     let id = run_id.clone();
     let work = move || {
         let p = pool();
         {
             let mut g = p.going.lock().unwrap();
-            while g.1 >= max_runs() {
+            while g.1 >= max_runs() || at_once.is_some_and(|n| g.0.values().filter(|r| r.working && r.workflow == wid).count() >= n) {
                 g = p.free.wait(g).unwrap();
             }
             g.1 += 1;
+            if let Some(me) = g.0.get_mut(&id) {
+                me.working = true;
+            }
         }
         if stop.load(Ordering::Relaxed) {
             store::save_run(&json!({"id": id, "workflow_id": start.workflow["id"], "workflow_name": start.workflow["name"], "mode": start.mode, "status": "stopped", "error": "Stopped before it began.", "steps": []})).ok();
@@ -878,6 +888,54 @@ pub fn going() -> Vec<(String, String)> {
 
 pub fn is_going(workflow: &str) -> bool {
     pool().going.lock().unwrap().0.values().any(|g| g.workflow == workflow)
+}
+
+/// "Most starts a minute" (settings.per_minute): says no to a start by a trigger (a web
+/// call, a form, a schedule, an event) once the workflow has had that many in the last
+/// minute. Runs started by hand are not counted.
+pub fn admit(wf: &Value) -> Result<(), String> {
+    let Some(most) = wf["settings"]["per_minute"].as_u64().filter(|n| *n > 0) else { return Ok(()) };
+    static STARTS: OnceLock<Mutex<HashMap<String, VecDeque<Instant>>>> = OnceLock::new();
+    let mut all = STARTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mine = all.entry(crate::expr::text(&wf["id"])).or_default();
+    while mine.front().is_some_and(|t| t.elapsed() >= Duration::from_secs(60)) {
+        mine.pop_front();
+    }
+    if mine.len() as u64 >= most {
+        return Err(format!("This workflow takes at most {most} starts a minute. Try again in a little while."));
+    }
+    mine.push_back(Instant::now());
+    Ok(())
+}
+
+/// How long a call's key is remembered.
+const KEY_KEPT_MS: i64 = 24 * 3_600_000;
+
+/// A caller that sends the same key twice (the `Idempotency-Key` header: a payment
+/// service trying again, a double click) starts one run only. Returns the run's id and
+/// whether it was started now; `start` is called only for a key not seen in the last day.
+/// Kept in `calls/WORKFLOW.json`, so it holds across a restart.
+pub fn once(workflow: &str, key: &str, start: impl FnOnce() -> String) -> (String, bool) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = store::home().join("calls").join(format!("{workflow}.json"));
+    let now = crate::clock::now_ms();
+    let mut seen = store::read_json(&file).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    seen.retain(|_, v| now - v["at"].as_i64().unwrap_or(0) < KEY_KEPT_MS);
+    if let Some(run) = seen.get(key).and_then(|v| v["run"].as_str()) {
+        return (run.to_string(), false);
+    }
+    let run = start();
+    seen.insert(key.to_string(), json!({"run": run, "at": now}));
+    store::write_json(&file, &Value::Object(seen)).ok();
+    (run, true)
+}
+
+/// The run a key started in the last day, if any (see `once`).
+pub fn seen_call(workflow: &str, key: &str) -> Option<String> {
+    let seen = store::read_json(&store::home().join("calls").join(format!("{workflow}.json")))?;
+    let v = seen.get(key)?;
+    (crate::clock::now_ms() - v["at"].as_i64().unwrap_or(0) < KEY_KEPT_MS).then(|| crate::expr::text(&v["run"]))
 }
 
 /// Does `work` for every job on up to `at_once` threads; answers come back in order.

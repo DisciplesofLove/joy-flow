@@ -176,6 +176,12 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `settings.after_stop: "leave"` (Settings: untick "carry the run on when it is back") keeps the old way for a workflow where doing a step twice would do harm: the run is marked `interrupted` and stays so.
 - A web call that was waiting for the run's answer when Joy Flow stopped gets no answer; the run still finishes.
 
+## Coming next: limits for each workflow
+
+- **Most runs at once** (`settings.at_once: N`): no more than N runs of the workflow work at the same time; the rest show as `queued` and go when one ends. Good for a workflow that talks to a service that allows one call at a time.
+- **Most starts a minute** (`settings.per_minute: N`): once the workflow has been started N times in the last minute by web calls, forms, schedules or events, the next start is turned away. A web call gets `429` with a plain message. Runs started by hand or through `POST /api/workflows/ID/run` are not counted.
+- **The same call twice starts one run.** A web call to `/webhook/PATH` that carries an `Idempotency-Key` header (or `X-Idempotency-Key`) is remembered for a day in `calls/WORKFLOW.json`. The same key again starts nothing and is answered `200 {"run": ID, "status": "duplicate"}` with the first run's id. Payment and shop services send such a key when they try a call again.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -265,7 +271,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (81 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (82 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
