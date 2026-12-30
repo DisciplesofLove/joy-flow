@@ -123,6 +123,7 @@ textarea.code{min-height:220px;white-space:pre;tab-size:2}
     <span id="dirty" class="help"></span>
     <div class="sp"></div>
     <div id="act" class="switch" onclick="toggleActive()"><i></i><span>Off</span></div>
+    <button id="pub" class="primary" style="display:none;white-space:nowrap" onclick="publish()" title="Make the saved draft the copy that runs">Publish</button>
     <button onclick="undo()" title="Undo (Ctrl+Z)">&#8630;</button><button onclick="redo()" title="Redo (Ctrl+Shift+Z)">&#8631;</button>
     <button onclick="describe(true)" title="Change this workflow by describing what you want">&#10024; Change with words</button>
     <button onclick="showTests()">Tests</button>
@@ -162,7 +163,7 @@ async function api(method,path,body){
 }
 function toast(msg,bad){const t=$("#toast");t.textContent=msg;t.className=bad?"bad":"";t.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display="none",bad?6000:2200)}
 const fail=e=>toast(e.message||String(e),true);
-function touch(){dirty=true;$("#dirty").textContent="not saved";clearTimeout(touch.t);touch.t=setTimeout(snap,350)}
+function touch(){dirty=true;$("#dirty").textContent="not saved";drawPub();clearTimeout(touch.t);touch.t=setTimeout(snap,350)}
 // Undo: snapshots of the workflow's steps, taken a moment after each change.
 let hist=[],hpos=-1;
 const shot=()=>JSON.stringify({nodes:cur.nodes,edges:cur.edges,settings:cur.settings||null});
@@ -202,7 +203,7 @@ async function leave(){if(dirty&&cur&&confirmSave()){await save()}}
 function confirmSave(){return true}
 async function openWf(id){try{await leave();cur=await api("GET","workflows/"+id);(cur.nodes||[]).forEach((n,i)=>{if(!Array.isArray(n.pos)||n.pos.length<2)n.pos=[80+i*280,120]});sel=null;multi.clear();lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();draw();fit();loadList()}catch(e){fail(e)}}
 async function newWf(){try{await leave();cur=await api("POST","workflows",{name:"My workflow",nodes:[{id:uid(),type:"trigger.manual",name:"Run by hand",params:{},pos:[80,160]}],edges:[]});sel=null;lastRun=null;dirty=false;resetHist();draw();fit();loadList()}catch(e){fail(e)}}
-async function save(){if(!cur)return;try{cur.name=$("#name").value||"My workflow";cur=await api("PUT","workflows/"+cur.id,cur);dirty=false;$("#dirty").textContent="saved";loadList();return true}catch(e){fail(e);return false}}
+async function save(){if(!cur)return;try{cur.name=$("#name").value||"My workflow";cur=await api("PUT","workflows/"+cur.id,cur);dirty=false;$("#dirty").textContent="saved";drawPub();loadList();return true}catch(e){fail(e);return false}}
 async function delWf(){if(!cur||!confirm("Delete '"+cur.name+"' and its run history?"))return;try{await api("DELETE","workflows/"+cur.id);cur=null;dirty=false;await loadList();if(wfs.length)openWf(wfs[0].id);else newWf()}catch(e){fail(e)}}
 async function toggleActive(){if(!cur)return;if(!(await save()))return;try{const r=await api("POST","workflows/"+cur.id+"/active",{active:!cur.active});cur.active=r.active;drawTop();loadList();toast(cur.active?"Switched on: its schedules and webhooks are live.":"Switched off.")}catch(e){fail(e)}}
 function download(obj,ending){const a=el("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:"application/json"}));a.download=(cur.name||"workflow").replace(/[^\w-]+/g,"-")+ending;a.click()}
@@ -210,7 +211,11 @@ function exportWf(){modal(`<h3 style="margin-top:0">Export '${esc(cur.name)}'</h
   $("#ex1").onclick=()=>{download(cur,".flow.json");closeModal()};$("#ex2").onclick=async()=>{try{if(dirty)await save();download(await api("GET","workflows/"+cur.id+"/package"),".joyflow-package.json");closeModal()}catch(e){fail(e)}}}
 function importWf(){const f=$("#file");f.onchange=async()=>{try{const w=JSON.parse(await f.files[0].text());const s=await api("POST","workflows?import=1",w);await loadList();await openWf(s.id);if(s.remarks&&s.remarks.length)modal(`<h3 style="margin-top:0">Brought in, switched off</h3><div class="help">Look it over before you switch it on:</div><ul>${s.remarks.map(r=>"<li>"+esc(r)+"</li>").join("")}</ul><div style="text-align:right"><button onclick="closeModal()">OK</button></div>`);else toast("Imported, switched off. Look it over before switching it on.")}catch(e){fail(e)}f.value=""};f.click()}
 
-function drawTop(){$("#name").value=cur.name||"";const a=$("#act");a.className="switch"+(cur.active?" on":"");a.querySelector("span").textContent=cur.active?"On":"Off"}
+function unpublished(){const l=cur&&cur.live;if(!l||!(cur.settings||{}).keep_live)return false;const pick=o=>JSON.stringify([(o.nodes||[]).map(n=>({...n,pos:0})),o.edges||[],o.settings||{}]);return dirty||pick(cur)!==pick(l)}
+async function publish(){if(!cur)return;if(!(await save()))return;try{const r=await api("POST","workflows/"+cur.id+"/publish",{});cur.live=r.live;drawTop();toast("Published: this is now the copy that runs.")}catch(e){fail(e)}}
+async function unpublish(){if(!cur||!confirm("Throw away the changes since the last publish? The steps go back to the live copy."))return;try{cur=await api("POST","workflows/"+cur.id+"/unpublish",{});dirty=false;$("#dirty").textContent="";closeModal();resetHist();draw();toast("Back to the live copy.")}catch(e){fail(e)}}
+function drawPub(){const pb=$("#pub");if(!cur){pb.style.display="none";return}const keeps=!!(cur.settings||{}).keep_live;pb.style.display=keeps?"":"none";const u=unpublished();pb.disabled=keeps&&!u;pb.textContent=u?"Publish":"Published"}
+function drawTop(){drawPub();$("#name").value=cur.name||"";const a=$("#act");a.className="switch"+(cur.active?" on":"");a.querySelector("span").textContent=cur.active?"On":"Off"}
 function drawPalette(){const q=$("#find").value.toLowerCase(),box=$("#kinds");box.innerHTML="";let g="";
   if(q&&cur){const hits=cur.nodes.filter(n=>(n.name+" "+JSON.stringify(n.params)).toLowerCase().includes(q));if(hits.length){box.append(el("div","grp","On the canvas"));for(const n of hits){const d=el("div","kind",`<b style="background:${COL[kmap[n.type].group]||"#888"}"></b><span>${esc(n.name)}</span>`);d.onclick=()=>{sel=n.id;tab="settings";draw();reveal(n)};box.append(d)}}}
   for(const k of kinds){if(q&&!(k.label+k.about+k.group).toLowerCase().includes(q))continue;
@@ -346,7 +351,7 @@ function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);
 // Models the AI address offers (Ollama, Joy Engine or any OpenAI-style service), for the model boxes.
 function models(cred,url){const k=cred+"|"+url;models.c=models.c||{};if(!models.c[k])models.c[k]=api("GET","models?credential="+encodeURIComponent(cred)+"&url="+encodeURIComponent(url)).then(r=>r.models||[]).catch(()=>[]);return models.c[k]}
 async function runNow(){if(!cur)return;if(!(await save()))return;const b=$("#runbtn");b.disabled=true;const bar=$("#runbar");bar.style.display="block";bar.innerHTML="Running...";
-  try{const r=await api("POST","workflows/"+cur.id+"/run",{});await follow(r.run)}catch(e){fail(e);bar.style.display="none"}b.disabled=false}
+  try{const r=await api("POST","workflows/"+cur.id+"/run",{draft:true});await follow(r.run)}catch(e){fail(e);bar.style.display="none"}b.disabled=false}
 async function follow(id){const bar=$("#runbar");let run;for(;;){run=await api("GET","runs/"+id);lastRun=run;draw();if(!["running","queued"].includes(run.status))break;bar.style.display="block";bar.innerHTML=`Running... <button onclick="api('POST','runs/${id}/stop')">Stop</button>`;await new Promise(z=>setTimeout(z,350))}
   showRunBar(run);if(sel)tab="output";draw();return run}
 async function runAgain(id){if(dirty&&!(await save()))return;try{const r=await api("POST","runs/"+id+"/again",{});if(r.note)toast(r.note);await follow(r.run)}catch(e){fail(e)}}
@@ -472,6 +477,7 @@ function showSettings(){const s=cur.settings||{};const a=s.allow||{};const lines
   <label class="f">Keep this many runs in the history</label><input id="s2" type="number" value="${s.keep_runs||200}">
   <label class="f">Most steps in one run (guards against endless loops)</label><input id="s3" type="number" value="${s.max_steps||5000}">
   <label class="f"><input type="checkbox" id="s4" ${s.one_at_a_time?"checked":""}> Skip a scheduled start while an earlier run is still going</label>
+  <label class="f"><input type="checkbox" id="s10" ${s.keep_live?"checked":""}> Keep a live copy: changes run only after Publish</label><div class="help">Schedules, web calls and other workflows keep running the published copy while you work on this one. Run and Tests here use your draft.${unpublished()?' <a href="#" id="unp">Throw away the changes since the last publish</a>':(s.keep_live&&cur.live?" Last published "+esc((cur.live.published||"").replace("T"," ").slice(0,16))+".":"")}</div>
   <label class="f"><input type="checkbox" id="s9" ${s.test_before_on?"checked":""}> Run the tests before this workflow is switched on</label><div class="help">If a test fails, the workflow stays off and you are told which one.</div>
   <label class="f">Most runs of this workflow at once (0 = no limit; the rest wait their turn)</label><input id="s7" type="number" value="${s.at_once||0}">
   <label class="f">Most starts a minute by web calls, forms, schedules and events (0 = no limit)</label><input id="s8" type="number" value="${s.per_minute||0}"><div class="help">A start over the limit is turned away (a web call is told to try again). Runs you start by hand are not counted.</div>
@@ -489,7 +495,8 @@ function showSettings(){const s=cur.settings||{};const a=s.allow||{};const lines
   <div style="margin-top:12px;text-align:right"><button class="primary" id="ss">Done</button></div>`);
   const L=id=>$(id).value.split("\n").map(l=>l.trim()).filter(l=>l);
   $("#a5").onclick=async()=>{try{const nd=await api("POST","needs",cur);$("#a1").value=nd.folders.join("\n");$("#a2").value=nd.programs.join("\n");$("#a3").value=nd.hosts.join("\n");$("#a4").checked=nd.ai;$("#a6").checked=!!nd.joycreate;$("#a0").checked=true}catch(e){fail(e)}};
-  $("#ss").onclick=()=>{cur.settings={...(cur.settings||{}),on_error:$("#s5").value.trim(),timeout_s:+$("#s1").value||0,keep_runs:+$("#s2").value||200,max_steps:+$("#s3").value||5000,one_at_a_time:$("#s4").checked,after_stop:$("#s6").checked?"":"leave",at_once:+$("#s7").value||0,test_before_on:$("#s9").checked,per_minute:+$("#s8").value||0,allow:{on:$("#a0").checked,folders:L("#a1"),programs:L("#a2"),hosts:L("#a3"),ai:$("#a4").checked,joycreate:$("#a6").checked}};touch();closeModal()}}
+  if($("#unp"))$("#unp").onclick=e=>{e.preventDefault();unpublish()};
+  $("#ss").onclick=()=>{cur.settings={...(cur.settings||{}),on_error:$("#s5").value.trim(),timeout_s:+$("#s1").value||0,keep_runs:+$("#s2").value||200,max_steps:+$("#s3").value||5000,one_at_a_time:$("#s4").checked,after_stop:$("#s6").checked?"":"leave",at_once:+$("#s7").value||0,test_before_on:$("#s9").checked,keep_live:$("#s10").checked,per_minute:+$("#s8").value||0,allow:{on:$("#a0").checked,folders:L("#a1"),programs:L("#a2"),hosts:L("#a3"),ai:$("#a4").checked,joycreate:$("#a6").checked}};touch();closeModal()}}
 let plugins=[];async function loadPlugins(){try{plugins=await api("GET","plugins")}catch(e){plugins=[]}}
 async function showTemplates(){const ts=await api("GET","templates");const groups=[...new Set(ts.map(t=>t.group))];
   modal(`<h3 style="margin-top:0">Start from a template</h3><div class="help">Each is a working workflow to change to your needs. It arrives switched off.</div>${groups.map(g=>`<h4 style="padding:0;margin:14px 0 4px">${esc(g)}</h4>`+ts.filter(t=>t.group==g).map(t=>`<div class="kind" data-tpl="${esc(t.id)}" style="align-items:flex-start"><b style="background:var(--accent)"></b><span><b style="all:unset;font-weight:600">${esc(t.name)}</b> <span class="help">${t.steps} steps</span><div class="help">${esc(t.about)}</div></span></div>`).join("")).join("")}<div style="text-align:right;margin-top:10px"><button onclick="closeModal()">Close</button></div>`);

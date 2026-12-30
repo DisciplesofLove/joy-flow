@@ -714,11 +714,11 @@ pub fn one_step(wf: Value, node: &str, items: Option<Items>, last: Option<&Value
 /// Starts the workflows that asked to hear about failures (an "On failure" trigger).
 fn on_failure(run: &Value) {
     // The workflow's own handler (Settings, "When it fails, run"): it need not be switched on.
-    let failed = store::workflow(run["workflow_id"].as_str().unwrap_or(""));
+    let failed = store::workflow(run["workflow_id"].as_str().unwrap_or("")).map(store::live_copy);
     let handler = failed.as_ref().map(|w| crate::expr::text(&w["settings"]["on_error"])).unwrap_or_default();
     let mut told = String::new();
     if !handler.trim().is_empty() {
-        if let Some(h) = store::workflows().into_iter().find(|w| (w["id"] == handler.trim() || w["name"] == handler.trim()) && w["id"] != run["workflow_id"]) {
+        if let Some(h) = store::workflows().into_iter().find(|w| (w["id"] == handler.trim() || w["name"] == handler.trim()) && w["id"] != run["workflow_id"]).map(store::live_copy) {
             let last = run["steps"].as_array().and_then(|s| s.last()).cloned().unwrap_or(Value::Null);
             let data = json!({"workflow": {"id": run["workflow_id"], "name": run["workflow_name"]}, "run": {"id": run["id"], "mode": run["mode"]}, "error": run["error"], "step": last["name"],
                 "flow": run["workflow_name"], "flow_id": run["workflow_id"], "run_id": run["id"], "started_by": run["mode"]});

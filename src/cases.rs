@@ -142,3 +142,15 @@ pub fn from_run(run: &Value, name: &str) -> Value {
     }
     json!({"name": name, "data": run["trigger_data"], "expect": expect})
 }
+
+/// Publish: the saved draft becomes the copy that runs. Where the workflow asks for its
+/// tests before it is trusted, a failing test keeps the old live copy in place.
+pub fn publish(w: &Value) -> Result<Value, String> {
+    if w["settings"]["keep_live"] != true {
+        return Err("This workflow keeps no live copy: what is saved is what runs. Tick \"Keep a live copy\" in its settings first.".into());
+    }
+    gate(w).map_err(|e| e.replacen("Not switched on", "Not published", 1))?;
+    let mut w = w.clone();
+    w["live"] = crate::store::snapshot(&w);
+    crate::store::save_workflow(w)
+}

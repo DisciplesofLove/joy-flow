@@ -18,6 +18,7 @@ fn tools() -> Value {
         {"name": "switch_workflow", "description": "Switch a workflow on (its schedules and webhooks go live) or off.", "inputSchema": obj(json!({"workflow": {"type": "string"}, "on": {"type": "boolean"}}), json!(["workflow", "on"]))},
         {"name": "list_runs", "description": "The latest runs (optionally of one workflow) with their result or error.", "inputSchema": obj(json!({"workflow": {"type": "string"}, "limit": {"type": "number"}, "status": {"type": "string", "description": "failed, success, running, waiting, queued or stopped"}, "search": {"type": "string", "description": "Words to find in the workflow's name, the error or the data a step worked on"}}), json!([]))},
         {"name": "test_workflow", "description": "Run a workflow's saved tests (its `tests` list: each has `data` to start from, optional `pins` standing in for steps that reach outside, and `expect` with status, result, contains, steps, not_steps). Says which passed and why the others failed.", "inputSchema": obj(json!({"workflow": {"type": "string"}, "only": {"type": "string", "description": "One test's name"}}), json!(["workflow"]))},
+        {"name": "publish_workflow", "description": "For a workflow that keeps a live copy (settings.keep_live): make its saved draft the copy that runs. Saving such a workflow changes only the draft; schedules, web calls, other workflows and run_workflow use the published copy until this is called. If the workflow asks for its tests first, a failing test keeps the old copy in place.", "inputSchema": obj(json!({"workflow": {"type": "string"}}), json!(["workflow"]))},
         {"name": "run_stats", "description": "How each workflow has done in the last days (default 7): runs, how many failed, the usual and the slowest time, the last error. The ones that fail most come first.", "inputSchema": obj(json!({"days": {"type": "number"}}), json!([]))},
         {"name": "get_run", "description": "One run step by step: what each step received and gave, and any error.", "inputSchema": obj(json!({"run": {"type": "string"}}), json!(["run"]))}
     ])
@@ -32,7 +33,7 @@ pub fn call(name: &str, a: &Value) -> Result<Value, String> {
         "list_workflows" => Ok(Value::Array(store::workflows().iter().map(|w| json!({"id": w["id"], "name": w["name"], "on": w["active"], "steps": crate::build::simplify(w)["steps"].as_array().map(|s| s.iter().map(|s| json!({"name": s["name"], "type": s["type"]})).collect::<Vec<_>>())})).collect())),
         "list_step_types" => Ok(crate::nodes::catalog()),
         "run_workflow" => {
-            let wf = find(&text(&a["workflow"]))?;
+            let wf = store::live_copy(find(&text(&a["workflow"]))?);
             let data = match &a["data"] {
                 Value::Array(d) => d.clone(),
                 Value::Null => vec![],
@@ -75,6 +76,11 @@ pub fn call(name: &str, a: &Value) -> Result<Value, String> {
                 return Ok(Value::Array(store::runs(&wid, limit)));
             }
             Ok(Value::Array(store::search_runs(&wid, &status, &search, limit)))
+        }
+        "publish_workflow" => {
+            let w = crate::cases::publish(&find(&text(&a["workflow"]))?)?;
+            crate::sched::CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({"id": w["id"], "name": w["name"], "published": w["live"]["published"]}))
         }
         "test_workflow" => Ok(crate::cases::run_all(&find(&text(&a["workflow"]))?, a["only"].as_str())),
         "run_stats" => {

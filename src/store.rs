@@ -105,6 +105,44 @@ pub fn workflows() -> Vec<Value> {
 }
 
 /// Checks and saves a workflow; gives it an id when it has none. Returns what was saved.
+/// What Publish makes live: the steps, the connections and the settings as they are now.
+pub fn snapshot(w: &Value) -> Value {
+    json!({"nodes": w["nodes"], "edges": w["edges"], "settings": w["settings"], "published": crate::clock::iso(crate::clock::now_ms())})
+}
+
+/// The workflow as everything but the editor runs it: its live copy when it keeps one
+/// (schedules, web calls, forms, events, other workflows, the API and MCP), else itself.
+pub fn live_copy(mut w: Value) -> Value {
+    if w["settings"]["keep_live"] == true && w["live"]["nodes"].is_array() {
+        let live = w["live"].take();
+        for k in ["nodes", "edges", "settings"] {
+            w[k] = live[k].clone();
+        }
+        w["settings"]["keep_live"] = json!(true);
+    }
+    if let Some(o) = w.as_object_mut() {
+        o.remove("live");
+    }
+    w
+}
+
+/// True when a workflow that keeps a live copy has changes that are not published yet.
+pub fn unpublished(w: &Value) -> bool {
+    w["settings"]["keep_live"] == true && w["live"]["nodes"].is_array() && ["nodes", "edges", "settings"].iter().any(|k| w[*k] != w["live"][*k])
+}
+
+/// Throws the draft's changes away: the steps go back to the live copy.
+pub fn unpublish(id: &str) -> Result<Value, String> {
+    let mut w = workflow(id).ok_or("there is no such workflow")?;
+    if !unpublished(&w) {
+        return Err("There is nothing to throw away: the draft and the live copy are the same.".into());
+    }
+    for k in ["nodes", "edges", "settings"] {
+        w[k] = w["live"][k].clone();
+    }
+    save_workflow(w)
+}
+
 pub fn save_workflow(mut w: Value) -> Result<Value, String> {
     if !w.is_object() {
         return Err("a workflow must be an object".into());
@@ -160,6 +198,15 @@ pub fn save_workflow(mut w: Value) -> Result<Value, String> {
         limits.check(&workflows(), &w)?;
     }
     w["updated"] = json!(crate::clock::iso(crate::clock::now_ms()));
+    // Draft and live: with "keep a live copy" the copy that runs changes only on Publish.
+    if w["settings"]["keep_live"] == true {
+        if !w["live"]["nodes"].is_array() {
+            // Kept from the saved file when the caller left it out; else what is saved now goes live.
+            w["live"] = w["id"].as_str().and_then(workflow).map(|old| old["live"].clone()).filter(|l| l["nodes"].is_array()).unwrap_or_else(|| snapshot(&w));
+        }
+    } else if let Some(o) = w.as_object_mut() {
+        o.remove("live");
+    }
     if w["created"].is_null() {
         w["created"] = w["updated"].clone();
     }

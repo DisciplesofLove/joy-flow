@@ -314,6 +314,8 @@ fn api(req: &Req) -> Api {
             let mut w = body_json(req).map_err(bad)?;
             w["id"] = json!(id);
             w["created"] = old["created"].clone();
+            // Saving never changes the live copy: only Publish does.
+            w["live"] = old["live"].clone();
             let w = store::save_workflow(w).map_err(bad)?;
             sched::CHANGED.store(true, Ordering::Relaxed);
             Ok((200, w))
@@ -341,7 +343,8 @@ fn api(req: &Req) -> Api {
             let saved = store::workflow(id).ok_or(missing("workflow"))?;
             let b = body_json(req).map_err(bad)?;
             // The editor may run what is on screen before it is saved.
-            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else { saved };
+            // The editor asks for the draft; any other caller gets the live copy, like every other start.
+            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else if b["draft"] == true { saved } else { store::live_copy(saved) };
             wf["id"] = json!(id);
             let data = match &b["data"] {
                 Value::Array(a) => a.clone(),
@@ -358,6 +361,14 @@ fn api(req: &Req) -> Api {
             }
             Ok((202, json!({"run": engine::spawn(start)})))
         }
+        ("POST", ["workflows", id, "publish"]) => {
+            // The saved draft becomes the copy that runs. Its tests come first when asked for.
+            let w = store::workflow(id).ok_or(missing("workflow"))?;
+            let w = crate::cases::publish(&w).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            Ok((200, json!({"id": id, "published": w["live"]["published"], "live": w["live"]})))
+        }
+        ("POST", ["workflows", id, "unpublish"]) => store::unpublish(id).map(|w| (200, w)).map_err(bad),
         ("POST", ["workflows", id, "tests"]) => {
             // Runs the workflow's tests: the saved ones, or those of the workflow on screen.
             let saved = store::workflow(id).ok_or(missing("workflow"))?;
@@ -397,6 +408,8 @@ fn api(req: &Req) -> Api {
             // From the step that failed, with what the earlier steps gave then.
             let run = store::find_run(id).ok_or(missing("run"))?;
             let wf = store::workflow(run["workflow_id"].as_str().unwrap_or("")).ok_or(missing("workflow"))?;
+            // A run the editor started goes again on the draft; any other on the live copy.
+            let wf = if run["mode"] == "manual" { wf } else { store::live_copy(wf) };
             let b = body_json(req).map_err(bad)?;
             let (start, note) = engine::again(&run, wf, b["node"].as_str()).map_err(bad)?;
             Ok((202, json!({"run": engine::spawn(start), "note": note})))

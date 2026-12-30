@@ -1199,6 +1199,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         "flow.run" => {
             let which = c.text("workflow", 0)?;
             let wf = store::workflow(which.trim()).or_else(|| store::workflows().into_iter().find(|w| w["name"] == which.trim())).ok_or_else(|| format!("there is no workflow '{which}'"))?;
+            let wf = store::live_copy(wf);
             if c.exec.depth >= 8 {
                 return Err("workflows are calling each other too deep (8 levels)".into());
             }

@@ -62,6 +62,7 @@ pub fn serve(method: &str, what: &str, auth: &str, body: &Value) -> Result<Value
         ("POST", "run") => {
             let which = text(&body["workflow"]);
             let wf = store::workflow(which.trim()).or_else(|| store::workflows().into_iter().find(|w| w["name"] == which.trim())).ok_or((404, format!("That computer has no workflow '{which}'.")))?;
+            let wf = store::live_copy(wf);
             let trigger = wf["nodes"].as_array().into_iter().flatten().find(|x| x["type"] == "trigger.flow").and_then(|x| x["id"].as_str()).map(String::from);
             Ok(run(wf, trigger))
         }

@@ -506,7 +506,7 @@ fn plain_words_become_a_workflow_and_the_ai_is_asked_again_when_wrong() {
     // The same through the MCP server: build, list, run, read the run.
     let said = |name: &str, args: Value| crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}})).unwrap()["result"].clone();
     assert!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
-    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 11);
     let made = said("save_workflow", json!({"workflow": {"name": "Adder", "steps": [{"id": "a", "type": "trigger.manual"}, {"id": "b", "type": "data.set", "params": {"fields": [{"name": "sum", "value": "{{ $json.x + $json.y }}"}]}, "after": ["a"]}]}}));
     assert!(made["isError"].is_null(), "{made}");
     let ran = said("run_workflow", json!({"workflow": "Adder", "data": {"x": 2, "y": 3}}));
@@ -2009,4 +2009,71 @@ fn a_workflow_is_tested_before_it_is_trusted() {
     let (bad, _) = engine::run(Start { workflow: good.clone(), data: vec![json!({})], ..Default::default() }, store::new_id("r"), Default::default());
     let case = cases::from_run(&bad, "No name");
     assert_eq!(case["expect"], json!({"status": "error", "contains": "refuse: A customer needs a name"}));
+}
+
+#[test]
+fn a_draft_changes_nothing_until_it_is_published() {
+    let _h = test_home("draftlive");
+    use crate::cases;
+    let mut w = wf(&[("in", "trigger.manual", json!({})), ("say", "data.set", json!({"fields": [{"name": "said", "value": "one"}], "keep": false}))], &["in>say"]);
+    w["id"] = Value::Null;
+    w["name"] = json!("Sayer");
+    w["active"] = json!(true);
+    // Without a live copy, what is saved is what runs, and there is nothing to publish.
+    let plain = store::save_workflow(w.clone()).unwrap();
+    assert!(plain.get("live").is_none());
+    assert!(cases::publish(&plain).unwrap_err().contains("keeps no live copy"));
+    let said = |wf: Value| engine::run(Start { workflow: wf, ..Default::default() }, store::new_id("r"), Default::default()).0["result"][0]["said"].clone();
+    let live = || crate::limits::live_workflows().into_iter().find(|x| x["name"] == "Sayer").unwrap();
+
+    // Keeping a live copy: the copy saved then is the live one.
+    let mut d = plain.clone();
+    d["settings"] = json!({"keep_live": true});
+    let d = store::save_workflow(d).unwrap();
+    assert_eq!(d["live"]["nodes"], d["nodes"]);
+    assert!(!store::unpublished(&d));
+
+    // A change to the draft is saved, but everything that starts the workflow still gets the old steps.
+    let mut d2 = d.clone();
+    d2["nodes"][1]["params"]["fields"][0]["value"] = json!("two");
+    d2.as_object_mut().unwrap().remove("live"); // a caller that leaves it out does not lose it
+    let d2 = store::save_workflow(d2).unwrap();
+    assert!(store::unpublished(&d2));
+    assert_eq!(said(d2.clone()), "two"); // the editor's Run and Tests use the draft
+    assert_eq!(said(store::live_copy(d2.clone())), "one");
+    assert_eq!(said(live()), "one");
+    assert!(live().get("live").is_none());
+
+    // A failing test stops the publish where the workflow asks for its tests first.
+    let mut t = d2.clone();
+    t["settings"]["test_before_on"] = json!(true);
+    t["tests"] = json!([{"name": "says one", "expect": {"result": [{"said": "one"}]}}]);
+    let t = store::save_workflow(t).unwrap();
+    let err = cases::publish(&t).unwrap_err();
+    assert!(err.starts_with("Not published: 1 of its 1 tests failed"), "{err}");
+    assert_eq!(said(live()), "one");
+
+    // Published: now the new steps run.
+    let mut t2 = t.clone();
+    t2["tests"][0]["expect"]["result"][0]["said"] = json!("two");
+    let p = cases::publish(&store::save_workflow(t2).unwrap()).unwrap();
+    assert!(!store::unpublished(&p));
+    assert_eq!(said(live()), "two");
+
+    // Changes thrown away: the draft goes back to the live copy.
+    let mut d3 = p.clone();
+    d3["nodes"][1]["params"]["fields"][0]["value"] = json!("three");
+    let d3 = store::save_workflow(d3).unwrap();
+    let id = d3["id"].as_str().unwrap();
+    let back = store::unpublish(id).unwrap();
+    assert_eq!(said(back.clone()), "two");
+    assert!(store::unpublish(id).is_err());
+
+    // Without the setting the draft is what runs again.
+    let mut off = store::save_workflow({ let mut x = back.clone(); x["nodes"][1]["params"]["fields"][0]["value"] = json!("four"); x }).unwrap();
+    assert_eq!(said(live()), "two");
+    off["settings"]["keep_live"] = json!(false);
+    let off = store::save_workflow(off).unwrap();
+    assert!(off.get("live").is_none());
+    assert_eq!(said(live()), "four");
 }

@@ -8,6 +8,7 @@
 //!   joyflow import FILE                 save a workflow file, a signed package, an n8n export or a JoyCreate flow (it arrives switched off)
 //!   joyflow import --joycreate [DIR]    bring in every flow JoyCreate's own engine saved (DIR: its flows folder)
 //!   joyflow test NAME [TEST]      run a workflow's saved tests; fails (exit 1) if one does
+//!   joyflow publish NAME          make the saved draft the copy that runs (workflows that keep a live copy)
 //!   joyflow table [list | show NAME | csv NAME | remove NAME]   the tables workflows keep rows in
 //!   joyflow secret [set NAME VALUE | copy NAME | remove NAME]   values steps read as {{ $secret.NAME }}
 //!   joyflow export WORKFLOW             print a workflow
@@ -95,7 +96,11 @@ fn real_main() -> Result<(), String> {
     match args.first().map(|s| s.as_str()).unwrap_or("help") {
         "serve" => http::serve(port(&args), args.iter().any(|a| a == "--open")),
         "run" => {
+            // The live copy, like a schedule would run it; --draft runs what is being worked on.
             let mut wf = find(&arg(1)?)?;
+            if !args.iter().any(|a| a == "--draft") {
+                wf = store::live_copy(wf);
+            }
             if wf["id"].as_str().map(|i| !store::safe_id(i)).unwrap_or(true) {
                 wf["id"] = json!("cli");
             }
@@ -337,6 +342,11 @@ fn real_main() -> Result<(), String> {
             println!("'{}' is {s}", expr::text(&w["name"]));
             Ok(())
         }
+        "publish" => {
+            let w = cases::publish(&find(&arg(1)?)?)?;
+            println!("Published '{}': this is now the copy that runs.", expr::text(&w["name"]));
+            Ok(())
+        }
         "test" => {
             let w = find(&arg(1)?)?;
             let r = cases::run_all(&w, args.get(2).map(|s| s.as_str()));
@@ -435,6 +445,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow import FILE | export WORKFLOW | on WORKFLOW | off WORKFLOW");
             println!("  joyflow import --joycreate [DIR]     every flow JoyCreate's own engine saved");
             println!("  joyflow test NAME [TEST]      run a workflow's saved tests");
+            println!("  joyflow publish NAME          make the saved draft the copy that runs");
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");

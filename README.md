@@ -216,6 +216,17 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `joyflow test NAME [TEST]` runs them and ends with exit code 1 if one fails; `POST /api/workflows/ID/tests` (`{"workflow": {...}?, "only": "name"?}`) and the MCP tool `test_workflow` answer `{tests, passed, failed, results: [{name, ok, why, run, ms}]}`. `POST /api/runs/RUN/as-test` gives a test made from a run.
 - A test run is kept in the history as started by `test`; it starts no failure workflow and is left out of the run board's counts.
 
+### Draft and live
+
+Changing a workflow that is switched on changes what runs, at once. A workflow that keeps a live copy does not: you work on a draft, and what runs changes only when you publish.
+
+- Tick "Keep a live copy: changes run only after Publish" in the workflow's settings (`settings.keep_live`). The copy saved at that moment becomes the live one (`live` in its file: steps, connections, settings, and when it was published).
+- From then on Save changes only the draft. Schedules, web calls, forms, events, other workflows (`flow.run`, agents), failure workflows, `POST /api/workflows/ID/run`, `joyflow run` and the MCP tool `run_workflow` all use the live copy.
+- Run and Tests in the editor, and `joyflow test`, use the draft. So do `joyflow run NAME --draft` and `{"draft": true}` on the run call.
+- **Publish** (top bar, `joyflow publish NAME`, `POST /api/workflows/ID/publish`, MCP `publish_workflow`) makes the saved draft the live copy. With "Run the tests before this workflow is switched on" ticked, a failing test stops the publish and the old copy keeps running.
+- The settings window offers "Throw away the changes since the last publish" (`POST /api/workflows/ID/unpublish`), which puts the draft back to the live copy. Every published copy that a later save replaces is also in History.
+- Unticking the box makes the draft what runs again, at once.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -246,6 +257,8 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `DELETE /api/workflows/ID` | Delete it. |
 | `POST /api/workflows/ID/active` | `{"active": true}` switches it on or off. |
 | `POST /api/workflows/ID/run` | Run it. Body: `{"data": item or [items], "trigger": node id, "workflow": {...}}`, all optional. Answers 202 `{"run": id}`; with `?wait=1` it waits and answers the whole run record. |
+| `POST /api/workflows/ID/publish` | For a workflow that keeps a live copy: the saved draft becomes the copy that runs. |
+| `POST /api/workflows/ID/unpublish` | Throw the draft's changes away: back to the live copy. |
 | `POST /api/workflows/ID/tests` | Run its tests (all, or `{"only": "name"}`); `{"workflow": {...}}` tests what is on screen. |
 | `POST /api/workflows/ID/step` | Run one step alone: `{"node": id, "items": [...]}`. |
 | `GET /api/workflows/ID/history`, `.../history/V`, `POST .../history/V/restore` | The last 50 saved versions; bring one back. |
@@ -310,7 +323,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (85 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (86 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
