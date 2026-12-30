@@ -16,7 +16,8 @@ fn tools() -> Value {
         {"name": "save_workflow", "description": "Save a workflow written in Joy Flow's short form: {name, steps: [{id, type, name, params, after}]}. Call list_step_types first. It is saved switched off.", "inputSchema": obj(json!({"workflow": {"type": "object"}}), json!(["workflow"]))},
         {"name": "list_step_types", "description": "The kinds of step a workflow can use, with their settings and outputs.", "inputSchema": obj(json!({}), json!([]))},
         {"name": "switch_workflow", "description": "Switch a workflow on (its schedules and webhooks go live) or off.", "inputSchema": obj(json!({"workflow": {"type": "string"}, "on": {"type": "boolean"}}), json!(["workflow", "on"]))},
-        {"name": "list_runs", "description": "The latest runs (optionally of one workflow) with their result or error.", "inputSchema": obj(json!({"workflow": {"type": "string"}, "limit": {"type": "number"}}), json!([]))},
+        {"name": "list_runs", "description": "The latest runs (optionally of one workflow) with their result or error.", "inputSchema": obj(json!({"workflow": {"type": "string"}, "limit": {"type": "number"}, "status": {"type": "string", "description": "failed, success, running, waiting, queued or stopped"}, "search": {"type": "string", "description": "Words to find in the workflow's name, the error or the data a step worked on"}}), json!([]))},
+        {"name": "run_stats", "description": "How each workflow has done in the last days (default 7): runs, how many failed, the usual and the slowest time, the last error. The ones that fail most come first.", "inputSchema": obj(json!({"days": {"type": "number"}}), json!([]))},
         {"name": "get_run", "description": "One run step by step: what each step received and gave, and any error.", "inputSchema": obj(json!({"run": {"type": "string"}}), json!(["run"]))}
     ])
 }
@@ -64,7 +65,16 @@ pub fn call(name: &str, a: &Value) -> Result<Value, String> {
                 Some(w) => text(&find(w)?["id"]),
                 None => String::new(),
             };
-            Ok(Value::Array(store::runs(&wid, a["limit"].as_u64().unwrap_or(20).min(200) as usize)))
+            let limit = a["limit"].as_u64().unwrap_or(20).min(200) as usize;
+            let (status, search) = (text(&a["status"]), text(&a["search"]));
+            if status.is_empty() && search.trim().is_empty() {
+                return Ok(Value::Array(store::runs(&wid, limit)));
+            }
+            Ok(Value::Array(store::search_runs(&wid, &status, &search, limit)))
+        }
+        "run_stats" => {
+            let days = a["days"].as_f64().filter(|d| *d > 0.0).unwrap_or(7.0).min(366.0);
+            Ok(store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64))
         }
         "get_run" => store::find_run(&text(&a["run"])).ok_or_else(|| "there is no such run".into()),
         o => Err(format!("there is no tool '{o}'")),

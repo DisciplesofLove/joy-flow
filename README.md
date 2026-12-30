@@ -182,6 +182,12 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - **Most starts a minute** (`settings.per_minute: N`): once the workflow has been started N times in the last minute by web calls, forms, schedules or events, the next start is turned away. A web call gets `429` with a plain message. Runs started by hand or through `POST /api/workflows/ID/run` are not counted.
 - **The same call twice starts one run.** A web call to `/webhook/PATH` that carries an `Idempotency-Key` header (or `X-Idempotency-Key`) is remembered for a day in `calls/WORKFLOW.json`. The same key again starts nothing and is answered `200 {"run": ID, "status": "duplicate"}` with the first run's id. Payment and shop services send such a key when they try a call again.
 
+## Coming next: the run board
+
+- **All runs, searchable.** "All runs" in the editor has a box to find runs by anything: the workflow's name, an error, or data a step worked on (a customer's name, an order number), and a list to show only the failed, the ones going now, and so on. `GET /api/runs` takes `status` (`failed` means error or interrupted) and `search`; the newest 5000 runs are looked through.
+- **How each workflow is doing.** Above the list: runs, failures and the share that failed, the usual and the slowest time and the last error of every workflow over the last day, 7 or 30 days, worst first. `GET /api/stats?days=7` gives the same, and so does the MCP tool `run_stats`.
+- **A note each morning when something failed.** Once a day, from eight by this computer's clock, one notification names the workflows that failed in the last day. Nothing is sent when all went well. `JOYFLOW_DAILY_NOTE=off` switches it off.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -215,7 +221,8 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `POST /api/workflows/ID/step` | Run one step alone: `{"node": id, "items": [...]}`. |
 | `GET /api/workflows/ID/history`, `.../history/V`, `POST .../history/V/restore` | The last 50 saved versions; bring one back. |
 | `GET /api/workflows/ID/package` | The workflow as a signed package. |
-| `GET /api/runs?workflow=ID&limit=N` | The run history. |
+| `GET /api/runs?workflow=ID&limit=N&status=S&search=WORDS` | The run history, newest first; `status` and `search` narrow it. |
+| `GET /api/stats?days=N` | How each workflow has done: runs, failures, times, last error. |
 | `GET /api/runs/RUN` | One run: status, times, and each step's items. |
 | `POST /api/runs/RUN/stop`, `/again`, `/explain` | Stop it, run again from the failed step, have the AI explain the failure. |
 | `DELETE /api/runs/RUN` | Remove it from the history. |
@@ -244,7 +251,7 @@ Not under `/api/`, and without the header:
 | `/api/peer/hello`, `/run`, `/step` | Only when sharing is on (`joyflow share on`): another computer's "Run on another computer" step, with `Authorization: Bearer` and the sharing password. With sharing on Joy Flow listens on the network, but outsiders get these three addresses and nothing else. |
 
 `joyflow mcp` offers the same things to an assistant as MCP tools: list_workflows,
-run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs,
+run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs, run_stats,
 get_run.
 
 ## How it is built
@@ -271,7 +278,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (82 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (83 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

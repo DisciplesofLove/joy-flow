@@ -416,7 +416,15 @@ fn api(req: &Req) -> Api {
         }
         ("GET", ["runs"]) => {
             let limit = req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50usize).min(500);
-            Ok((200, Value::Array(store::runs(req.query.get("workflow").map(|s| s.as_str()).unwrap_or(""), limit))))
+            let q = |k: &str| req.query.get(k).map(|s| s.as_str()).unwrap_or("");
+            if q("status").is_empty() && q("search").trim().is_empty() {
+                return Ok((200, Value::Array(store::runs(q("workflow"), limit))));
+            }
+            Ok((200, Value::Array(store::search_runs(q("workflow"), q("status"), q("search"), limit))))
+        }
+        ("GET", ["stats"]) => {
+            let days = req.query.get("days").and_then(|d| d.parse::<f64>().ok()).filter(|d| *d > 0.0).unwrap_or(7.0).min(366.0);
+            Ok((200, store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64)))
         }
         ("GET", ["runs", id]) => store::find_run(id).map(|r| (200, r)).ok_or(missing("run")),
         ("POST", ["runs", id, "stop"]) => Ok((200, json!({"stopping": engine::stop(id)}))),

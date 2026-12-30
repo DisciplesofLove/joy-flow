@@ -506,7 +506,7 @@ fn plain_words_become_a_workflow_and_the_ai_is_asked_again_when_wrong() {
     // The same through the MCP server: build, list, run, read the run.
     let said = |name: &str, args: Value| crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}})).unwrap()["result"].clone();
     assert!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
-    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 9);
     let made = said("save_workflow", json!({"workflow": {"name": "Adder", "steps": [{"id": "a", "type": "trigger.manual"}, {"id": "b", "type": "data.set", "params": {"fields": [{"name": "sum", "value": "{{ $json.x + $json.y }}"}]}, "after": ["a"]}]}}));
     assert!(made["isError"].is_null(), "{made}");
     let ran = said("run_workflow", json!({"workflow": "Adder", "data": {"x": 2, "y": 3}}));
@@ -1808,4 +1808,60 @@ fn a_workflow_keeps_to_its_limits() {
     seen["pay-1"]["at"] = json!(crate::clock::now_ms() - 25 * 3_600_000);
     store::write_json(&file, &seen).unwrap();
     assert!(engine::once("wlimit", "pay-1", || "r5".to_string()).1);
+}
+
+#[test]
+fn the_run_board_finds_runs_and_counts_failures() {
+    let _h = test_home("board");
+    let mut good = wf(&[("start", "trigger.manual", json!({"data": [{"customer": "Ada Lovelace"}]})), ("set", "data.set", json!({"fields": [{"name": "ok", "value": true}], "keep": true}))], &["start>set"]);
+    good["id"] = json!("wgood");
+    good["name"] = json!("Welcome mail");
+    let mut bad = wf(&[("start", "trigger.manual", json!({})), ("boom", "logic.stop", json!({"message": "The invoice printer is out of paper", "fail": true}))], &["start>boom"]);
+    bad["id"] = json!("wbad");
+    bad["name"] = json!("Invoices");
+    let run = |w: &Value| engine::run(Start { workflow: w.clone(), ..Default::default() }, store::new_id("r"), Default::default()).0;
+    assert_eq!(run(&good)["status"], "success");
+    assert_eq!(run(&good)["status"], "success");
+    let failed = run(&bad);
+    assert_eq!(failed["status"], "error", "{failed:#}");
+    assert_eq!(run(&bad)["status"], "error");
+    assert_eq!(run(&bad)["status"], "error");
+
+    // Search: by what a step worked on, by the error, by result, by workflow.
+    assert_eq!(store::search_runs("", "", "ada lovelace", 50).len(), 2);
+    assert_eq!(store::search_runs("", "", "out of PAPER", 50).len(), 3);
+    assert_eq!(store::search_runs("", "failed", "", 50).len(), 3);
+    assert_eq!(store::search_runs("", "success", "", 50).len(), 2);
+    assert_eq!(store::search_runs("wgood", "failed", "", 50).len(), 0);
+    assert_eq!(store::search_runs("", "", "no such thing", 50).len(), 0);
+    assert_eq!(store::search_runs("", "", "", 4).len(), 4);
+    let one = &store::search_runs("", "failed", "", 1)[0];
+    assert!(one["steps"].is_null() && one["step_count"] == 2, "{one:#}");
+
+    // Counts: the workflow that fails most comes first.
+    let stats = store::run_stats(crate::clock::now_ms() - 3_600_000);
+    assert_eq!(stats["total"], json!({"runs": 5, "ok": 2, "failed": 3, "going": 0}));
+    let first = &stats["workflows"][0];
+    assert_eq!(first["workflow_name"], "Invoices");
+    assert_eq!(first["failed"], 3);
+    assert_eq!(first["failed_percent"], 100);
+    assert!(first["last_error"].as_str().unwrap().contains("out of paper"));
+    assert_eq!(stats["workflows"][1]["failed_percent"], 0);
+    assert_eq!(stats["workflows"][1]["runs"], 2);
+    // Nothing from before the window.
+    assert_eq!(store::run_stats(crate::clock::now_ms() + 60_000)["total"]["runs"], 0);
+
+    // The daily note: once a day from eight, only when something failed.
+    std::env::set_var("JOYFLOW_UTC_OFFSET", "0");
+    let day = crate::clock::now_ms() / 86_400_000 * 86_400_000;
+    let mut state = json!({});
+    assert!(crate::sched::daily_note(&mut state, day + 7 * 3_600_000).is_none(), "not before eight");
+    let (title, body) = crate::sched::daily_note(&mut state, day + 8 * 3_600_000 + 1000).expect("a note");
+    assert_eq!(title, "Joy Flow: 3 runs failed in the last day");
+    assert!(body.starts_with("Invoices (3 of 3)."), "{body}");
+    assert!(crate::sched::daily_note(&mut state, day + 9 * 3_600_000).is_none(), "once a day");
+    std::env::set_var("JOYFLOW_DAILY_NOTE", "off");
+    assert!(crate::sched::daily_note(&mut json!({}), day + 9 * 3_600_000).is_none());
+    std::env::remove_var("JOYFLOW_DAILY_NOTE");
+    std::env::remove_var("JOYFLOW_UTC_OFFSET");
 }
