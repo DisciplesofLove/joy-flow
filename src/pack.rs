@@ -37,6 +37,28 @@ pub fn who() -> Result<Value, String> {
     Ok(json!({"name": name, "key": b64(key()?.public_key().as_ref()), "trusted": p["trusted"].as_object().map(|t| t.iter().map(|(k, n)| json!({"key": k, "name": n})).collect::<Vec<_>>()).unwrap_or_default()}))
 }
 
+/// Signs some bytes with this computer's key.
+pub fn sign(bytes: &[u8]) -> Result<String, String> {
+    Ok(b64(key()?.sign(bytes).as_ref()))
+}
+
+/// The .joy name this computer says it goes by, if one was set.
+pub fn joy_name() -> Option<String> {
+    people()["joy_name"].as_str().filter(|n| !n.is_empty()).map(String::from)
+}
+
+/// Sets (or with an empty name, clears) the .joy name put on receipts.
+pub fn set_joy_name(name: &str) -> Result<(), String> {
+    let name = name.trim().to_lowercase();
+    let label = name.strip_suffix(".joy").unwrap_or("");
+    if !name.is_empty() && (label.is_empty() || !label.split('.').all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))) {
+        return Err("a .joy name looks like terry.joy or shop.terry.joy".into());
+    }
+    let mut p = people();
+    p["joy_name"] = json!(name);
+    store::write_json(&store::home().join("trusted.json"), &p)
+}
+
 pub fn set_name(name: &str) -> Result<(), String> {
     let mut p = people();
     p["me"] = json!(name.trim());

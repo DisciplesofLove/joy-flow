@@ -58,7 +58,7 @@ pub fn serve(method: &str, what: &str, auth: &str, body: &Value) -> Result<Value
         }
     };
     match (method, what) {
-        ("GET", "hello") => Ok(json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "steps": s["steps"] == true, "workflows": store::workflows().iter().map(|w| w["name"].clone()).collect::<Vec<_>>()})),
+        ("GET", "hello") => Ok(json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "steps": s["steps"] == true, "busy": engine::going().len(), "workflows": store::workflows().iter().map(|w| w["name"].clone()).collect::<Vec<_>>()})),
         ("POST", "run") => {
             let which = text(&body["workflow"]);
             let wf = store::workflow(which.trim()).or_else(|| store::workflows().into_iter().find(|w| w["name"] == which.trim())).ok_or((404, format!("That computer has no workflow '{which}'.")))?;
@@ -107,4 +107,95 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         return Err(format!("on the other computer: {}", v["error"].as_str().unwrap_or("the run did not finish")));
     }
     Ok(vec![("main".into(), v["items"].as_array().cloned().unwrap_or_default())])
+}
+
+/// Why a call to another computer gave nothing: it could not be reached at all (so the
+/// work can go elsewhere), or it answered no (so sending it elsewhere would not help).
+enum Lost {
+    Away(String),
+    No(String),
+}
+
+fn ask(base: &str, token: &str, get: bool, what: &str, body: &Value, timeout: std::time::Duration) -> Result<Value, Lost> {
+    let url = format!("{base}/api/peer/{what}");
+    let agent = crate::nodes::agent(&url, timeout).map_err(Lost::Away)?;
+    let req = if get { agent.get(&url) } else { agent.post(&url) }.set("Authorization", &format!("Bearer {token}")).set("Content-Type", "application/json");
+    match if get { req.call() } else { req.send_string(&body.to_string()) } {
+        Ok(r) => r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or(Lost::Away("its answer could not be read".into())),
+        Err(ureq::Error::Status(code, r)) => {
+            let said: Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            Err(Lost::No(format!("it said no ({code}): {}", said["error"].as_str().unwrap_or("no reason given"))))
+        }
+        Err(e) => Err(Lost::Away(format!("it can't be reached: {e}"))),
+    }
+}
+
+/// The pool step: several computers that run Joy Flow, used as one. The work goes to the
+/// one doing least; a computer that is off or unreachable is passed over, and work that
+/// was on its way to it goes to another. With "shared out", the items are dealt among all
+/// that answer and worked on at the same time, and come back in their first order.
+pub fn pool(c: &mut Ctx) -> Result<Ports, String> {
+    let names: Vec<String> = match c.param("computers", 0)? {
+        Value::Array(a) => a.iter().map(text).collect(),
+        v => text(&v).split(['\n', ',']).map(|s| s.trim().to_string()).collect(),
+    };
+    let names: Vec<String> = names.into_iter().filter(|n| !n.is_empty()).collect();
+    if names.is_empty() {
+        return Err("name the computers: connections of kind 'Another computer running Joy Flow', one per line".into());
+    }
+    let workflow = c.text("workflow", 0)?;
+    let timeout = std::time::Duration::from_secs_f64(c.num("timeout", 0)?.clamp(1.0, 86_400.0));
+    let share = c.text("items", 0)?.starts_with("shared out");
+    // Who is there, and how busy. A few seconds each, all asked at once.
+    let mut known = Vec::new();
+    for n in &names {
+        let auth = crate::creds::auth(n).map_err(|e| format!("'{n}': {e}"))?;
+        for v in &auth.secrets {
+            if !c.exec.secrets.contains(v) {
+                c.exec.secrets.push(v.clone());
+            }
+        }
+        let base = text(&auth.data["url"]).trim().trim_end_matches('/').to_string();
+        crate::perms::net(c.exec, &base)?;
+        known.push((n.clone(), base, text(&auth.data["token"])));
+    }
+    let stop = c.exec.stop.clone();
+    let hello = engine::side_by_side(&known, known.len(), &stop, |_, (_, base, token)| Ok(ask(base, token, true, "hello", &Value::Null, std::time::Duration::from_secs(4)).ok().map(|h| h["busy"].as_u64().unwrap_or(0))))?;
+    let mut there: Vec<(usize, u64)> = hello.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).collect();
+    there.sort_by_key(|(i, b)| (*b, *i));
+    if there.is_empty() {
+        return Err(format!("none of the {} computers can be reached ({})", names.len(), names.join(", ")));
+    }
+    let order: Vec<usize> = there.iter().map(|(i, _)| *i).collect();
+    // One piece of work: tried on its own computer first, then on the others in turn.
+    let send = |first: usize, items: &[Value]| -> Result<(Vec<Value>, String), String> {
+        let mut why = Vec::new();
+        for k in 0..order.len() {
+            let (name, base, token) = &known[order[(first + k) % order.len()]];
+            match ask(base, token, false, "run", &json!({"workflow": workflow, "items": items}), timeout) {
+                Ok(v) if v["status"] == "done" => return Ok((v["items"].as_array().cloned().unwrap_or_default(), name.clone())),
+                Ok(v) => return Err(format!("on {name}: {}", v["error"].as_str().unwrap_or("the run did not finish"))),
+                Err(Lost::No(e)) => return Err(format!("{name}: {e}")),
+                Err(Lost::Away(e)) => why.push(format!("{name}: {e}")),
+            }
+        }
+        Err(format!("no computer took the work ({})", why.join("; ")))
+    };
+    let all = c.items().to_vec();
+    if !share || all.len() < 2 || order.len() < 2 {
+        let (items, name) = send(0, &all)?;
+        c.exec.log.push(format!("ran on {name}"));
+        return Ok(vec![("main".into(), items)]);
+    }
+    // Dealt out evenly, in runs of neighbours so the first order is easy to keep.
+    let parts = order.len().min(all.len());
+    let size = all.len().div_ceil(parts);
+    let chunks: Vec<&[Value]> = all.chunks(size).collect();
+    let done = engine::side_by_side(&chunks, chunks.len(), &stop, |i, chunk| send(i, chunk))?;
+    let mut out = Vec::new();
+    for (i, (items, name)) in done.into_iter().enumerate() {
+        c.exec.log.push(format!("{} item{} ran on {name}", chunks[i].len(), if chunks[i].len() == 1 { "" } else { "s" }));
+        out.extend(items);
+    }
+    Ok(vec![("main".into(), out)])
 }

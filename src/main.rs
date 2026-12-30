@@ -14,6 +14,8 @@
 //!   joyflow export WORKFLOW             print a workflow
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
 //!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
+//!   joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]   free signed workflows on the web
+//!   joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy   signed run receipts
 //!   joyflow templates [ID]              the ready-made workflows; with an id, saves one
 //!   joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME
 //!   joyflow plugin [add FILE.wasm | remove NAME]          plug-in steps
@@ -41,17 +43,21 @@ mod joyflows;
 mod limits;
 mod mail;
 mod n8n;
+mod names;
 mod net;
 mod mcpserver;
 mod nodes;
 mod oauth;
 mod openapi;
 mod pack;
+mod paid;
 mod peer;
 mod perms;
 mod plugin;
 mod pg;
+mod receipt;
 mod sched;
+mod shelf;
 mod signed;
 mod store;
 mod tables;
@@ -243,6 +249,103 @@ fn real_main() -> Result<(), String> {
                     println!("signed and written to {file}");
                 }
                 None => println!("{pkg}"),
+            }
+            Ok(())
+        }
+        "shelf" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("add") => {
+                    let shelf = shelf::add(&arg(2)?)?;
+                    println!("added '{}' with {} workflows", expr::text(&shelf["name"]), shelf["items"].as_array().map(|i| i.len()).unwrap_or(0));
+                }
+                Some("remove") => shelf::remove(&arg(2)?)?,
+                // joyflow shelf make FOLDER "SHELF NAME" WORKFLOW...
+                Some("make") => {
+                    let wfs = args[4.min(args.len())..].iter().map(|n| find(n)).collect::<Result<Vec<_>, _>>()?;
+                    if wfs.is_empty() {
+                        return Err("name the workflows to put on the shelf: joyflow shelf make FOLDER \"SHELF NAME\" WORKFLOW...".into());
+                    }
+                    let made = shelf::make(&arg(2)?, &arg(3)?, &wfs)?;
+                    println!("{} signed workflows and shelf.json written to {}. Put the folder on a web server and give people the address of shelf.json.", made["items"].as_array().map(|i| i.len()).unwrap_or(0), arg(2)?);
+                }
+                // joyflow shelf take ADDRESS PACKAGE
+                Some("take") => {
+                    let (wf, from) = shelf::take(&arg(2)?, &arg(3)?)?;
+                    let saved = store::save_workflow(wf)?;
+                    println!("brought in '{}' (switched off), signed by {}{}", expr::text(&saved["name"]), expr::text(&from["signed_by"]), if from["known"] == true { "" } else { ", a signer this computer does not know" });
+                }
+                _ => {
+                    for s in shelf::list() {
+                        println!("{}  ({})", expr::text(&s["name"]), expr::text(&s["address"]));
+                        if let Some(e) = s["error"].as_str() {
+                            println!("  can't be read: {e}");
+                        }
+                        for i in s["items"].as_array().into_iter().flatten() {
+                            println!("  {}  [{}]  signed by {}{}", expr::text(&i["name"]), expr::text(&i["package"]), expr::text(&i["signed_by"]), if i["known"] == true { "" } else { " (not known here)" });
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        "receipt" => {
+            match arg(1)?.as_str() {
+                // The content ID of a workflow: the same on every computer that holds the same workflow.
+                "id" => println!("{}", receipt::content_id(&find(&arg(2)?)?)),
+                "name" => {
+                    pack::set_joy_name(&args.get(2).cloned().unwrap_or_default())?;
+                    match pack::joy_name() {
+                        Some(n) => {
+                            println!("receipts will say they are from {n}");
+                            println!("for others to see that the name is yours, its owner saves this text record on {n}:");
+                            println!("  {} = {}", names::RECORD, expr::text(&pack::who()?["key"]));
+                            println!("Joy Flow only reads that record; it never writes to the chain.");
+                        }
+                        None => println!("receipts carry no .joy name"),
+                    }
+                }
+                // What the chain says a .joy name's signing key is.
+                "whose" => match names::key_of(&arg(2)?)? {
+                    Some(k) => println!("{} = {k}", names::RECORD),
+                    None => println!("{} has no {} record", arg(2)?, names::RECORD),
+                },
+                "check" => {
+                    let file = arg(2)?;
+                    let r: Value = serde_json::from_str(&std::fs::read_to_string(&file).map_err(|e| format!("can't read {file}: {e}"))?).map_err(|e| format!("{file} can't be read: {e}"))?;
+                    let data = match args.get(3) {
+                        Some(f) => Some(serde_json::from_str::<Value>(&std::fs::read_to_string(f).map_err(|e| format!("can't read {f}: {e}"))?).map_err(|e| format!("{f} can't be read: {e}"))?),
+                        None => None,
+                    };
+                    let c = receipt::check(&r, data.as_ref())?;
+                    let says = &c["says"];
+                    println!("sound: signed by {} and not changed since", expr::text(&c["signer"]));
+                    println!("  workflow  {}  {}", expr::text(&says["workflow"]["name"]), expr::text(&says["workflow"]["content_id"]));
+                    println!("  run       {}  {}  {} steps in {} ms, started {}", expr::text(&says["run"]), expr::text(&says["status"]), says["steps"], says["ms"], expr::text(&says["started"]));
+                    if let Some(n) = says["by"]["joy_name"].as_str() {
+                        println!("  {}", match (c["joy_name_checked"].as_bool(), c["joy_name_ok"].as_bool()) {
+                            (Some(true), Some(true)) => format!("from {n}: the name's own record holds this signing key"),
+                            (Some(true), _) => format!("says it is from {n}, but that is NOT so: {}", expr::text(&c["joy_name_note"])),
+                            _ => format!("says it is from {n}; the name was not checked: {}", expr::text(&c["joy_name_note"])),
+                        });
+                    }
+                    if let Some(m) = c["output_matches"].as_bool() {
+                        println!("  {}", if m { "the data given is the data this run gave" } else { "the data given is NOT the data this run gave" });
+                    }
+                }
+                run => {
+                    let r = store::find_run(run).ok_or("no run has that id")?;
+                    if r["receipt"].is_null() {
+                        return Err("that run has no receipt. Tick \"Keep a signed receipt of each run\" in the workflow's Settings; runs after that have one.".into());
+                    }
+                    let text = serde_json::to_string_pretty(&r["receipt"]).unwrap_or_default();
+                    match args.get(2) {
+                        Some(file) => {
+                            std::fs::write(file, text).map_err(|e| format!("can't write {file}: {e}"))?;
+                            println!("written to {file}");
+                        }
+                        None => println!("{text}"),
+                    }
+                }
             }
             Ok(())
         }
@@ -455,6 +558,8 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
+            println!("  joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]");
+            println!("  joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy");
             println!("  joyflow steps                       the kinds of step");
             println!("  joyflow signin list | set NAME KIND field=value... | remove NAME");
             println!("  joyflow build 'what it should do' [--save] [--change WORKFLOW] [--ai CONNECTION]   make a workflow from plain words");

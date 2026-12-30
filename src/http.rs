@@ -289,6 +289,18 @@ fn api(req: &Req) -> Api {
             sched::CHANGED.store(true, Ordering::Relaxed);
             Ok((201, w))
         }
+        ("GET", ["paid"]) => Ok((200, json!(crate::paid::list()))),
+        ("GET", ["shelves"]) => Ok((200, json!(crate::shelf::list()))),
+        ("POST", ["shelves"]) => crate::shelf::add(&text(&body_json(req).map_err(bad)?["address"])).map(|s| (201, s)).map_err(bad),
+        ("POST", ["shelves", "remove"]) => crate::shelf::remove(&text(&body_json(req).map_err(bad)?["address"])).map(|_| (200, json!({"removed": true}))).map_err(bad),
+        ("POST", ["shelves", "take"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let (wf, from) = crate::shelf::take(&text(&b["address"]), &text(&b["package"])).map_err(bad)?;
+            let mut w = store::save_workflow(wf).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            w["note"] = json!(if from["known"] == true { format!("Signed by {}, a signer you know. It arrives switched off.", text(&from["signed_by"])) } else { format!("Signed by someone this computer doesn't know yet, who calls themself '{}'. Look at what it may touch (Settings) before you switch it on.", text(&from["signed_by"])) });
+            Ok((201, w))
+        }
         ("GET", ["trust"]) => Ok((200, crate::pack::who().map_err(bad)?)),
         ("POST", ["trust"]) => {
             let b = body_json(req).map_err(bad)?;
@@ -491,6 +503,19 @@ fn api(req: &Req) -> Api {
             Ok((200, store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64)))
         }
         ("GET", ["runs", id]) => store::find_run(id).map(|r| (200, r)).ok_or(missing("run")),
+        ("GET", ["runs", id, "receipt"]) => {
+            let r = store::find_run(id).ok_or(missing("run"))?;
+            if r["receipt"].is_null() {
+                return Err((404, "This run has no receipt. Tick \"Keep a signed receipt of each run\" in the workflow's Settings; runs after that have one.".into()));
+            }
+            Ok((200, r["receipt"].clone()))
+        }
+        ("POST", ["receipts", "check"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let receipt = if b["receipt"].is_object() { b["receipt"].clone() } else { b.clone() };
+            crate::receipt::check(&receipt, b.get("output").filter(|o| !o.is_null())).map(|c| (200, c)).map_err(bad)
+        }
+        ("GET", ["workflows", id, "content-id"]) => store::workflow(id).map(|w| (200, json!({"content_id": crate::receipt::content_id(&w)}))).ok_or(missing("workflow")),
         ("POST", ["runs", id, "stop"]) => Ok((200, json!({"stopping": engine::stop(id)}))),
         ("DELETE", ["runs", id]) => {
             if store::delete_run(id) {
@@ -662,6 +687,11 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     } else {
         serde_json::from_slice(&req.body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&req.body)))
     };
+    // A priced address runs only for a call JoyCreate's pay-per-call has let through.
+    let usd = crate::paid::price(&node);
+    if usd > 0.0 && !crate::paid::came_paid(req.headers.get(crate::paid::HEADER)) {
+        return reply(stream, 402, &crate::paid::asks(rest, usd));
+    }
     // An app's own signature, checked over the bytes exactly as they arrived.
     let by = node["params"]["signed_by"].as_str().unwrap_or("");
     let signed = !by.is_empty() && by != crate::signed::BY[0];
@@ -680,6 +710,9 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let mut headers = req.headers.clone();
     headers.remove("x-joy-secret");
     headers.remove("x-joy-token");
+    // The pay key never reaches the workflow's data; who paid does.
+    headers.remove(crate::paid::HEADER);
+    let payer = headers.remove("x-joy-payer");
     if !secret.is_empty() {
         headers.remove("authorization");
     }
@@ -689,7 +722,12 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
         query.remove("token");
     }
     let data = vec![json!({"method": req.method, "path": rest, "query": query, "headers": headers, "body": body})];
-    let at_once = node["params"]["respond"] == "at once";
+    let mut data = data;
+    if usd > 0.0 {
+        data[0]["paid"] = json!({"usd": usd, "payer": payer});
+    }
+    // A paid call is answered when the run has ended, so the money is collected only for work that went well.
+    let at_once = node["params"]["respond"] == "at once" && usd == 0.0;
     let (tx, rx) = std::sync::mpsc::channel();
     let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
     // The same key sent again within a day starts nothing: the caller hears of the first run.

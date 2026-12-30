@@ -77,6 +77,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "method", "label": "Method", "kind": "choice", "options": ["any", "GET", "POST", "PUT", "DELETE"], "default": "any"},
                 {"name": "respond", "label": "Answer", "kind": "choice", "options": ["when finished", "at once"], "default": "when finished", "help": "'when finished' answers with the last step's data, or with what an Answer step says."},
                 {"name": "secret", "label": "Required secret (optional)", "kind": "text", "default": "", "help": "If set, callers must send it as the X-Joy-Secret header or ?secret=."},
+                {"name": "price_usd", "label": "Price per call, in USDC (0 = free)", "kind": "number", "default": 0, "help": "With a price, this address starts nothing by itself: callers pay through JoyCreate's pay-per-call, which checks the payment, passes the call on, and collects only if the run ended well. Joy Flow holds no wallet. The run sees who paid as $json.paid."},
                 {"name": "signed_by", "label": "Calls are signed by", "kind": "choice", "options": crate::signed::BY, "default": crate::signed::BY[0], "help": "Pick the app that calls this address and every call must carry that app's own signature, so nobody else can start the workflow. A delivery the app sends twice starts one run. Slack and Stripe wait only a few seconds: set Answer to 'at once'."},
                 {"name": "signing_secret", "label": "Signing secret", "kind": "text", "default": "", "help": "The secret the app shows beside the address you gave it (GitHub: the webhook's Secret; Stripe: whsec_...; Shopify: the app's API secret; Slack: Signing Secret; GitLab and Telegram: the secret token you chose). Best kept as a named secret: {{ $secret.NAME }}.", "show": {"signed_by": &crate::signed::BY[1..]}},
                 {"name": "signature_header", "label": "Header that carries the signature", "kind": "text", "default": "X-Signature", "help": "The HMAC-SHA256 of the body under the signing secret, as hex or base64.", "show": {"signed_by": crate::signed::BY[7]}}])),
@@ -407,6 +408,11 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "step", "label": "Step type (like file.read)", "kind": "text", "default": "sys.command", "show": {"do": "run one step there"}},
                 {"name": "params", "label": "The step's settings", "kind": "json", "default": {"program": "uptime"}, "show": {"do": "run one step there"}, "help": "These are sent as written; {{ }} in them is worked out on the other computer, against the items it is sent."},
                 {"name": "timeout", "label": "Give up after (seconds)", "kind": "number", "default": 300}])),
+            k("remote.pool", "Run on whichever computer is free", "Actions", "Several computers that run Joy Flow, used as one. The work goes to the one doing least; a computer that is off is passed over. The items can also be shared out among all of them and worked on at the same time.", M, M, json!([
+                {"name": "computers", "label": "The computers", "kind": "long", "default": "", "help": "One per line: the names of connections of kind 'Another computer running Joy Flow' (its address and sharing password)."},
+                {"name": "workflow", "label": "Workflow on those computers (name)", "kind": "text", "default": "", "help": "Each computer needs a workflow of this name; it should begin with 'When called by another workflow'."},
+                {"name": "items", "label": "The items are", "kind": "choice", "options": ["all sent to one computer", "shared out among the computers"], "default": "all sent to one computer", "help": "Shared out: each computer gets a part, all work at once, and the results come back in the first order. Use it when each item is worked on by itself."},
+                {"name": "timeout", "label": "Give up on a computer after (seconds)", "kind": "number", "default": 300}])),
             k("web.read", "Read a web page", "Actions", "Gets a page and gives its title, readable text and links (no browser needed).", M, M, json!([
                 {"name": "url", "label": "Address", "kind": "text", "default": "{{ $json.url }}"},
                 {"name": "into", "label": "Field to put it in (empty = straight onto the item)", "kind": "text", "default": ""}])),
@@ -1399,6 +1405,7 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
         "browser.page" => crate::browser::run(c),
         "plugin.run" => crate::plugin::run(c),
         "remote.run" => crate::peer::run(c),
+        "remote.pool" => crate::peer::pool(c),
         t if t.starts_with("web.") || t.starts_with("rss.") || t.starts_with("s3.") || t.starts_with("app.") || t.starts_with("git.") => crate::apps::run(c),
         "ai.atom" => {
             let mut out = Vec::new();

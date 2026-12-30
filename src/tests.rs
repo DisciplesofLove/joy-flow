@@ -1009,6 +1009,24 @@ fn work_is_sent_to_another_computer() {
     assert!(go(here(step.clone()), vec![json!({"n": 1})]).1.unwrap_err().contains("not single steps"));
     crate::peer::save(true, true, false).unwrap();
     assert_eq!(ok(here(step), vec![json!({"n": 1})]), vec![json!({"n": 1, "there": 2})]);
+    // A pool: two names for the computer that is there, and one that is off. The work still gets done.
+    crate::creds::save("second", "joyflow", &json!({"url": format!("http://127.0.0.1:{port}"), "token": token})).unwrap();
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    crate::creds::save("switched off", "joyflow", &json!({"url": format!("http://127.0.0.1:{gone}"), "token": token})).unwrap();
+    let pool = |params: Value| wf(&[("start", "trigger.manual", json!({})), ("p", "remote.pool", params)], &["start>p"]);
+    let five: Vec<Value> = (1..=5).map(|n| json!({"n": n})).collect();
+    let doubled: Vec<Value> = (1..=5).map(|n| json!({"n": n, "double": n * 2})).collect();
+    let (record, r) = go(pool(json!({"computers": "switched off\nthe other one\nsecond", "workflow": "Doubler"})), five.clone());
+    assert_eq!(r.unwrap(), doubled);
+    assert!(record.to_string().contains("ran on the other one") && !record.to_string().contains(&token), "{record:#}");
+    // Shared out: both that answer get a part, and the order is kept.
+    let (record, r) = go(pool(json!({"computers": ["the other one", "switched off", "second"], "workflow": "Doubler", "items": "shared out among the computers"})), five.clone());
+    assert_eq!(r.unwrap(), doubled);
+    assert!(record.to_string().contains("3 items ran on the other one") && record.to_string().contains("2 items ran on second"), "{record:#}");
+    // Nobody home, a workflow that is not there, and an empty list are said plainly.
+    assert!(go(pool(json!({"computers": "switched off", "workflow": "Doubler"})), five.clone()).1.unwrap_err().contains("none of the 1 computers can be reached"));
+    assert!(go(pool(json!({"computers": "second", "workflow": "Nothing"})), five.clone()).1.unwrap_err().contains("no workflow 'Nothing'"));
+    assert!(go(pool(json!({"computers": "", "workflow": "Doubler"})), five).1.unwrap_err().contains("name the computers"));
     // A new password shuts the old one out.
     crate::peer::save(true, true, true).unwrap();
     assert!(go(here(json!({"credential": "the other one", "workflow": "Doubler"})), vec![]).1.unwrap_err().contains("password is not right"));
@@ -1294,6 +1312,20 @@ fn the_editor_answers_a_named_front_door() {
         assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"hi\":\"Ann\""), "{r}");
     }
     assert!(call("POST", "/webhook/new-signup?token=pw-1", &host, "{\"name\":\"Ann\"}").contains("\"hi\":\"Ann\""));
+    // A priced address: nothing runs without JoyCreate's pay key, and the key never reaches the run.
+    let mut w = wf(&[("in", "trigger.webhook", json!({"path": "sell", "price_usd": 0.25, "respond": "at once"})), ("s", "data.set", json!({"fields": [{"name": "usd", "value": "{{ $json.paid.usd }}"}, {"name": "payer", "value": "{{ $json.paid.payer }}"}, {"name": "leak", "value": "{{ $json.headers['x-joy-paid'] }}"}], "keep": false}))], &["in>s"]);
+    w["id"] = Value::Null;
+    w["active"] = json!(true);
+    let sold = crate::expr::text(&store::save_workflow(w).unwrap()["id"]);
+    let r = call("POST", "/webhook/sell", &host, "{}");
+    assert!(r.starts_with("HTTP/1.1 402") && r.contains("\"price_usd\":0.25") && r.contains("/v1/flows/sell"), "{r}");
+    assert!(call("POST", "/webhook/sell", &format!("{host}X-Joy-Paid: guess\r\n"), "{}").starts_with("HTTP/1.1 402"));
+    assert!(store::runs(&sold, 10).is_empty());
+    let key = crate::paid::key().unwrap();
+    // With the key the run happens, and is waited for even though the step says "at once".
+    let r = call("POST", "/webhook/sell", &format!("{host}X-Joy-Paid: {key}\r\nX-Joy-Payer: 0xabc\r\n"), "{}");
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"usd\":0.25") && r.contains("\"payer\":\"0xabc\"") && !r.contains(&key), "{r}");
+    assert_eq!(crate::paid::list().iter().map(|p| (crate::expr::text(&p["path"]), p["price_usd"].as_f64())).collect::<Vec<_>>(), [("sell".to_string(), Some(0.25))]);
     // An address signed by GitHub: only a call with GitHub's signature over these very bytes starts a run.
     let mut w = wf(&[("in", "trigger.webhook", json!({"path": "pushed", "signed_by": "GitHub", "signing_secret": "whsec_test"})), ("s", "data.set", json!({"fields": [{"name": "kind", "value": "{{ $json.body.type }}"}], "keep": false}))], &["in>s"]);
     w["id"] = Value::Null;
@@ -1791,10 +1823,17 @@ fn a_workflow_keeps_to_its_limits() {
     w["settings"] = json!({});
     let t0 = std::time::Instant::now();
     let ids: Vec<String> = (0..2).map(|_| engine::spawn(Start { workflow: w.clone(), ..Default::default() })).collect();
+    // Both are seen working at the same moment. (A clock alone can't tell this on a busy computer:
+    // a loaded Windows runner took 889 ms for the two, which a bound of 790 ms read as "one after another".)
+    let mut together = false;
+    while !together && t0.elapsed() < std::time::Duration::from_millis(390) {
+        together = ids.iter().filter(|i| store::find_run(i).map_or(false, |r| r["status"] == "running")).count() == 2;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     for i in &ids {
         wait_for_run(i);
     }
-    assert!(t0.elapsed() < std::time::Duration::from_millis(790), "{:?}", t0.elapsed());
+    assert!(together, "without the limit both run at once ({:?})", t0.elapsed());
 
     // Most starts a minute.
     w["settings"] = json!({"per_minute": 2});
@@ -2338,4 +2377,26 @@ fn a_built_workflow_is_tried_and_fixed_before_it_is_handed_over() {
     assert_eq!((built["tries"].clone(), built["tested"]["failed"].clone()), (json!(4), json!(2)));
     assert!(built["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("2 of its 2 tests still fail")), "{built:#}");
     assert!(!sent.exists());
+}
+
+#[test]
+fn a_workflow_that_keeps_receipts_signs_each_run() {
+    let _h = test_home("receipts");
+    let mut w = wf(&[("start", "trigger.manual", json!({})), ("s", "data.set", json!({"fields": [{"name": "total", "value": "{{ $json.n * 2 }}"}], "keep": false}))], &["start>s"]);
+    // Without the setting a run has no receipt.
+    assert!(go(w.clone(), vec![json!({"n": 4})]).0["receipt"].is_null());
+    w["settings"] = json!({"receipts": true});
+    let (record, result) = go(w.clone(), vec![json!({"n": 21})]);
+    let out = result.unwrap();
+    let c = crate::receipt::check(&record["receipt"], Some(&json!(out))).unwrap();
+    assert_eq!((c["sound"].as_bool(), c["mine"].as_bool(), c["output_matches"].as_bool(), c["says"]["status"].as_str(), c["says"]["steps"].as_u64()), (Some(true), Some(true), Some(true), Some("success"), Some(2)));
+    assert_eq!(c["says"]["workflow"]["content_id"], json!(crate::receipt::content_id(&w)));
+    assert_eq!(c["says"]["run"], record["id"]);
+    // Another run's data does not fit this receipt.
+    assert_eq!(crate::receipt::check(&record["receipt"], Some(&json!([{"total": 8}]))).unwrap()["output_matches"], false);
+    // A failed run gets a receipt too, saying so, with no output.
+    let mut bad = wf(&[("start", "trigger.manual", json!({})), ("x", "logic.stop", json!({"message": "no"}))], &["start>x"]);
+    bad["settings"] = json!({"receipts": true});
+    let says = crate::receipt::check(&go(bad, vec![]).0["receipt"], None).unwrap()["says"].clone();
+    assert_eq!((says["status"].as_str(), says["output_mark"].is_null()), (Some("error"), true));
 }

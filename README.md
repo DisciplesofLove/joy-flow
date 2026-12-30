@@ -23,6 +23,8 @@ taken from any of them. Licence: Apache-2.0 (see `LICENSE`).
     joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME   apps, and adding your own
     joyflow pack NAME [FILE]      a workflow as a signed package
     joyflow trust | plugin | share   signers this computer knows, plug-in steps, other computers
+    joyflow shelf [add | remove | take | make]   free signed workflows on the web
+    joyflow receipt RUN | check FILE [DATA] | id NAME | name NAME.joy | whose NAME.joy   signed run receipts
     joyflow mcp                   Joy Flow as an MCP tool server (stdio)
     joyflow import --joycreate [DIR]   bring in every flow JoyCreate has saved
     joyflow secret [set NAME VALUE | copy NAME | remove NAME]   secrets for {{ $secret.NAME }}
@@ -82,7 +84,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 72 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 73 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -257,6 +259,45 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - Joy Flow does not carry Python inside it. Without Python 3 on the computer the step fails and says so.
 - Tested on Linux with Python 3.13. Not run on Windows or macOS yet.
 - A workflow file from n8n with Python code now arrives as this step, with a note about n8n's own names.
+
+### Content IDs and receipts
+
+- **Content ID.** Every workflow has a fingerprint of exactly what it does: its steps, their settings and how they are joined (`joyflow receipt id NAME`, `GET /api/workflows/ID/content-id`). The same workflow has the same ID on every computer; change one setting and it changes. Where steps sit on the canvas, notes, tests, pinned data and whether it is switched on do not count.
+- **Receipts.** Tick "Keep a signed receipt of each run" in a workflow's Settings and each run ends with a short note signed by this computer's key (the one `joyflow pack` signs with): the workflow's content ID, fingerprints of what went in and what came out, how it ended, how many steps, when. None of the data itself is in it. The run bar's Receipt button shows and saves it; `joyflow receipt RUN [FILE]` and `GET /api/runs/ID/receipt` give it too.
+- **Checking one.** `joyflow receipt check FILE [DATA]` (or `POST /api/receipts/check`) works on any computer: it says whether the receipt is unchanged and who signed it (a signer you know by `joyflow trust`, or not), and with DATA, whether that is the data the run gave.
+- **.joy names.** `joyflow receipt name terry.joy` puts a .joy name on this computer's receipts and prints the text record (`joy.flowKey` = this computer's signing key) for the name's owner to save on the name. A check then asks the .joy resolver on Arbitrum One for that record: if it holds the key that signed, the receipt is from that name; if it holds another key or nothing, the check says the name is not theirs; if the chain can't be reached, it says the name was not checked. Joy Flow only reads (`src/names.rs`): it holds no wallet and never writes to the chain. `joyflow receipt whose NAME.joy` shows a name's record. `JOYFLOW_NAMES_RPC` names another RPC address, or `off`. No real name carries the record yet, so the yes answer was tested against a stand-in chain only; the real chain was read once and answered that genesis.joy has no record.
+- A receipt proves that this key signed this note and that nothing changed since. It does not prove the computer was honest about what it ran.
+
+### Runs across computers
+
+"Run on another computer" sends work to one named computer. "Run on whichever computer is free" (`remote.pool`) uses several as one:
+
+- Name the computers (connections of kind "Another computer running Joy Flow") and the workflow each of them holds. Every computer is asked how busy it is; the work goes to the one doing least.
+- A computer that is off or can't be reached is passed over. Work on its way to a computer that drops out goes to the next one. A computer that answers "no" (wrong password, no such workflow, the run failed) ends the step with that reason, since another computer would say the same.
+- "Shared out among the computers" deals the items among all that answer, has them work at the same time, and gives the results back in the first order.
+- The step's log says which computer did what.
+- If a computer does the work and the answer is lost on the way back, the work is sent to another, so it can be done twice. Use it for work that is safe to repeat.
+- Tested with one process playing the computers (two that answer, one that is off). Not yet tried between two real PCs.
+
+### Shelves: workflows people share
+
+A shelf is a folder on any web server: one `shelf.json` and the signed workflow packages it lists. It is the free half of a marketplace; nothing on a shelf is paid for.
+
+- **Make one:** `joyflow shelf make FOLDER "NAME" WORKFLOW...` writes a signed package per workflow and the `shelf.json`. Put the folder on a web server and give people the address of `shelf.json`.
+- **Take from one:** "Start from a template", then "Workflows other people share": paste a shelf's address, see what is on it and who signed each, click one. Or `joyflow shelf add ADDRESS`, `joyflow shelf`, `joyflow shelf take ADDRESS PACKAGE`.
+- **What is checked:** the package's signature, that it is the very workflow the shelf listed (its content ID), and that the signer is the one the shelf named. It arrives switched off with its allow-list on, and says whether you know the signer.
+- Shelf addresses are https (or this computer). A package sits beside its shelf or at a whole https address.
+- Paid workflows and a listing in Joy Marketplace are not part of this.
+
+### Paid workflows
+
+Give "When a web address is called" a **price per call, in USDC**, and that workflow is for sale. Joy Flow holds no wallet and checks no payment. JoyCreate's pay-per-call (x402) does both.
+
+- A call to a priced address is answered `402` with the price and starts nothing, unless it carries this computer's pay key in the `X-Joy-Paid` header. The key is a random secret in Joy Flow's folder (`paid.key`) that JoyCreate, on the same computer, reads.
+- JoyCreate's gateway is the address buyers call. It asks for the USDC, checks the payment, passes the call on with the pay key and the payer (`X-Joy-Payer`), and collects only when Joy Flow answers that the run ended well. A failed run costs the buyer nothing.
+- A paid call is always answered when the run has ended, even if the step says "at once". The run sees `$json.paid` (`usd`, `payer`); the pay key never reaches the run's data.
+- `GET /api/paid` lists what is for sale: path, price, workflow and its content ID.
+- **The JoyCreate side is not built yet.** Until its gateway passes calls on (`/v1/flows/PATH`), a priced address can only be reached with the pay key by hand. Nothing here has moved money, on a test network or a real one.
 
 ### A builder that tests its own work
 
