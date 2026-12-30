@@ -2280,3 +2280,44 @@ fn ai_use_is_counted_priced_and_scored() {
     assert!(record["error"].as_str().unwrap().contains("used its AI allowance (80 of 50 tokens)"), "{record:#}");
     assert_eq!(record["ai"]["calls"], 2);
 }
+
+#[test]
+fn a_built_workflow_is_tried_and_fixed_before_it_is_handed_over() {
+    let _h = test_home("selftest");
+    let sent = store::home().join("mail-sent.txt");
+    // Asked for: big orders are written to a file, small ones are not. The first answer has the
+    // test the wrong way round against its own steps (it sends small orders), the second is right.
+    let plan = |op: &str| json!({"name": "Big orders", "steps": [
+        {"id": "s1", "type": "trigger.manual", "name": "An order", "params": {}},
+        {"id": "s2", "type": "logic.if", "name": "Big?", "params": {"left": "{{ $json.total }}", "op": op, "right": 100}, "after": ["s1"]},
+        {"id": "s3", "type": "file.write", "name": "Note it", "params": {"path": sent.to_string_lossy(), "content": "{{ $json.total }}", "how": "add to the end"}, "after": ["s2.true"]}],
+        "tests": [
+            {"name": "A big order is noted", "data": {"total": 250}, "pins": {"s3": [{"written": true}]}, "expect": {"steps": ["s3"], "contains": "written", "made_up": 1}},
+            {"name": "A small order is not", "data": {"total": 20}, "expect": {"not_steps": ["Note it"]}}]}).to_string();
+    let (port, prompts) = fake_ai(vec![plan("is less than"), plan("is greater than")]);
+    std::env::set_var("JOY_ENGINE_URL", format!("http://127.0.0.1:{port}"));
+    let built = crate::build::build("note orders over 100 in a file", None, "").unwrap();
+    assert_eq!(built["tries"], 2, "{built:#}");
+    assert_eq!((built["tested"]["tests"].clone(), built["tested"]["passed"].clone()), (json!(2), json!(2)), "{built:#}");
+    // The AI was told which tests failed and why.
+    let p = prompts.lock().unwrap().clone();
+    assert!(p[1].contains("A big order is noted") && p[1].contains("was expected to run, and did not") && p[1].contains("A small order is not"), "{}", p[1]);
+    assert!(p[0].contains("Add \\\"tests\\\""), "the AI is asked for tests");
+    // The tests stay on the workflow, with the outside step stood in for; nothing was written, no run is left behind.
+    let w = &built["workflow"];
+    assert_eq!(w["tests"][0]["pins"]["s3"], json!([{"written": true}]));
+    assert_eq!(w["tests"][1]["pins"]["s3"], json!([{}]), "a stand-in is added where the AI gave none");
+    assert!(w["tests"][0]["expect"].get("made_up").is_none());
+    assert!(!sent.exists());
+    assert!(store::runs("", 50).is_empty(), "{:?}", store::runs("", 50));
+    let saved = store::save_workflow(w.clone()).unwrap();
+    assert_eq!(crate::cases::run_all(&saved, None)["passed"], 2);
+
+    // Tests that never pass do not stop the workflow being handed over: the person is told.
+    let (port, _) = fake_ai(vec![plan("is less than")]);
+    std::env::set_var("JOY_ENGINE_URL", format!("http://127.0.0.1:{port}"));
+    let built = crate::build::build("note orders over 100 in a file", None, "").unwrap();
+    assert_eq!((built["tries"].clone(), built["tested"]["failed"].clone()), (json!(4), json!(2)));
+    assert!(built["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("2 of its 2 tests still fail")), "{built:#}");
+    assert!(!sent.exists());
+}

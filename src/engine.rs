@@ -417,8 +417,7 @@ impl Exec {
     /// A step that changes nothing outside the run: doing it twice does no harm, so the
     /// run's place need not be written down just for it.
     fn harmless(&self, id: &str) -> bool {
-        let t = self.node(id).map(|n| crate::expr::text(&n["type"])).unwrap_or_default();
-        t.starts_with("data.") && !matches!(t.as_str(), "data.memory" | "data.dedupe" | "data.table") || matches!(t.as_str(), "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
+        harmless_type(&self.node(id).map(|n| crate::expr::text(&n["type"])).unwrap_or_default())
     }
 
     /// Writes down where the run is: what the steps so far gave and what is next, `id`
@@ -481,6 +480,11 @@ pub fn pick_trigger(wf: &Value, wanted: Option<&str>) -> Result<String, String> 
 }
 
 const PARKED: &str = "\u{1}set aside";
+
+/// A kind of step that changes nothing outside the run and reaches nothing outside it.
+pub fn harmless_type(t: &str) -> bool {
+    t.starts_with("data.") && !matches!(t, "data.memory" | "data.dedupe" | "data.table") || matches!(t, "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
+}
 
 /// Runs a workflow here and now, on this thread. Returns (the run's record, its result).
 pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, Result<Items, String>) {

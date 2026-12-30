@@ -48,7 +48,7 @@ pub fn call(name: &str, a: &Value) -> Result<Value, String> {
         "build_workflow" => {
             let built = crate::build::build(&text(&a["description"]), None, "")?;
             let wf = store::save_workflow(built["workflow"].clone())?;
-            Ok(json!({"id": wf["id"], "name": wf["name"], "on": false, "notes": built["notes"], "steps": crate::build::simplify(&wf)["steps"]}))
+            Ok(json!({"id": wf["id"], "name": wf["name"], "on": false, "notes": built["notes"], "tested": {"tests": built["tested"]["tests"], "passed": built["tested"]["passed"], "failed": built["tested"]["failed"]}, "steps": crate::build::simplify(&wf)["steps"]}))
         }
         "save_workflow" => {
             let (mut wf, notes) = crate::build::assemble(&a["workflow"]).map_err(|p| p.join("; "))?;

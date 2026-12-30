@@ -475,8 +475,8 @@ async function describe(change){if(change&&!cur)return;await loadCreds();const a
   document.querySelectorAll("#mbody [data-ex]").forEach(d=>d.onclick=()=>$("#dt").value=EXAMPLES[+d.dataset.ex]);$("#dt").focus();
   $("#dg").onclick=async()=>{const text=$("#dt").value.trim();if(!text)return;const b=$("#dg");b.disabled=true;const t0=Date.now();const tick=setInterval(()=>{$("#ds").style.color="";$("#ds").textContent="Thinking... "+Math.round((Date.now()-t0)/1000)+" s (a model on this computer can take a minute or two)"},500);
     try{if(change)cur.name=$("#name").value||cur.name;const r=await api("POST","build",{text,ai:$("#da").value,current:change?cur:undefined});const w=r.workflow;
-      if(change){cur.nodes=w.nodes;cur.edges=w.edges;if(w.name)cur.name=w.name;touch()}else{await leave();cur=await api("POST","workflows",w);dirty=false;$("#dirty").textContent="";await loadList()}
-      sel=null;lastRun=null;closeModal();draw();fit();toast((change?"Changed":"Built")+" in "+Math.round((Date.now()-t0)/1000)+" s. Look it over, then Run."+((r.notes||[]).length?" Notes: "+r.notes.join("; "):""))}
+      if(change){cur.nodes=w.nodes;cur.edges=w.edges;if(w.name)cur.name=w.name;if(!(cur.tests||[]).length&&(w.tests||[]).length)cur.tests=w.tests;touch()}else{await leave();cur=await api("POST","workflows",w);dirty=false;$("#dirty").textContent="";await loadList()}
+      sel=null;lastRun=null;closeModal();draw();fit();toast((change?"Changed":"Built")+" in "+Math.round((Date.now()-t0)/1000)+" s. "+(r.tested&&r.tested.tests?(r.tested.failed?r.tested.passed+" of its "+r.tested.tests+" tests pass.":"It passed its "+r.tested.tests+" tests (see Tests)."):"")+" Look it over, then Run."+((r.notes||[]).length?" Notes: "+r.notes.join("; "):""))}
     catch(e){$("#ds").textContent=e.message;$("#ds").style.color="var(--bad)"}clearInterval(tick);b.disabled=false}}
 function showSettings(){const s=cur.settings||{};const a=s.allow||{};const lines=v=>Array.isArray(v)?v.join("\n"):(v||"");
   modal(`<h3 style="margin-top:0">Settings of this workflow</h3>

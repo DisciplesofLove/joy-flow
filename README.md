@@ -227,6 +227,15 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - A program can talk to it too: `POST /chat/PATH` with `{"message": "...", "session": "..."}` answers `{"ok", "reply", "session", "run"}`.
 - The template "A chat that checks before it answers" puts Guardrails between the chat and the local AI.
 
+### A builder that tests its own work
+
+"Describe a workflow" (and `joyflow build`, `POST /api/build`, MCP `build_workflow`) does not hand over a workflow it has not tried.
+
+- The AI is asked for the steps and for one to three tests of them: a start item, what should run, what should not, words the result should hold.
+- Joy Flow runs those tests itself. Every step that reaches outside (a web request, a file, an email, the AI, a notification, an app) is stood in for by a sample item, so nothing is sent, written or spent while it is tried.
+- A failing test goes back to the AI with the reason, and it answers again (up to four tries in all, counting answers that were not a valid workflow).
+- What you get says how it went ("It passed its 2 tests"), and the tests stay on the workflow under Tests, ready for "Run the tests before this workflow is switched on". If tests still fail after the last try you get the workflow anyway, with a note saying so.
+
 ### What the AI used, what it cost, how good it was
 
 Every AI step is counted, with nothing to set up.
@@ -357,7 +366,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (89 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (90 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
