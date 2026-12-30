@@ -687,9 +687,10 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     } else {
         serde_json::from_slice(&req.body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&req.body)))
     };
-    // A priced address runs only for a call JoyCreate's pay-per-call has let through.
+    // A priced or licensed address runs only for a call JoyCreate has let through.
     let usd = crate::paid::price(&node);
-    if usd > 0.0 && !crate::paid::came_paid(req.headers.get(crate::paid::HEADER)) {
+    let licensed = crate::paid::licensed(&node);
+    if (usd > 0.0 || licensed) && !crate::paid::came_paid(req.headers.get(crate::paid::HEADER)) {
         return reply(stream, 402, &crate::paid::asks(rest, usd));
     }
     // An app's own signature, checked over the bytes exactly as they arrived.
@@ -713,6 +714,7 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     // The pay key never reaches the workflow's data; who paid does.
     headers.remove(crate::paid::HEADER);
     let payer = headers.remove("x-joy-payer");
+    let license = headers.remove("x-joy-license");
     if !secret.is_empty() {
         headers.remove("authorization");
     }
@@ -723,11 +725,15 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     }
     let data = vec![json!({"method": req.method, "path": rest, "query": query, "headers": headers, "body": body})];
     let mut data = data;
-    if usd > 0.0 {
+    if usd > 0.0 || licensed {
         data[0]["paid"] = json!({"usd": usd, "payer": payer});
+        if licensed {
+            // How JoyCreate let this wallet in: "license", "rent pass" or "paid use".
+            data[0]["paid"]["license"] = json!(license.map(|l| l.chars().take(40).collect::<String>()));
+        }
     }
-    // A paid call is answered when the run has ended, so the money is collected only for work that went well.
-    let at_once = node["params"]["respond"] == "at once" && usd == 0.0;
+    // A paid or licensed call is answered when the run has ended, so money is collected only for work that went well.
+    let at_once = node["params"]["respond"] == "at once" && usd == 0.0 && !licensed;
     let (tx, rx) = std::sync::mpsc::channel();
     let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
     // The same key sent again within a day starts nothing: the caller hears of the first run.
