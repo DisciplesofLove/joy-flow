@@ -118,7 +118,8 @@ pub fn serve(port: u16, open: bool) -> Result<(), String> {
     crate::oauth::PORT.store(port, Ordering::Relaxed);
     let stale = store::close_stale_runs();
     engine::SERVING.store(true, Ordering::Relaxed);
-    eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time)") } else { String::new() });
+    let carried = engine::carry_on_stopped();
+    eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time, {carried} carry on)") } else { String::new() });
     std::thread::Builder::new().name("clock".into()).spawn(|| sched::run_forever()).map_err(|e| e.to_string())?;
     for stream in listener.incoming().flatten() {
         let _ = std::thread::Builder::new().name("web".into()).stack_size(1 << 20).spawn(move || {

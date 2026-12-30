@@ -1673,3 +1673,82 @@ fn ai_steps_with_no_ai_picked_use_the_default_connection() {
     assert_eq!(ok(w, vec![json!({})])[0]["answer"], "Own address.");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_run_carries_on_after_joy_flow_stops() {
+    let h = test_home("carryon");
+    let out = h.1.join("out.txt");
+    let mut w = wf(
+        &[
+            ("start", "trigger.manual", json!({"data": [{"order": 7}]})),
+            ("a", "data.set", json!({"fields": [{"name": "first", "value": 1}], "keep": true})),
+            ("slow", "logic.wait", json!({"seconds": 1})),
+            ("b", "file.write", json!({"path": out.to_string_lossy(), "content": "x", "how": "add to the end"})),
+            ("c", "data.set", json!({"fields": [{"name": "done", "value": true}], "keep": true})),
+        ],
+        &["start>a", "a>slow", "slow>b", "b>c"],
+    );
+    w["id"] = json!("wcarry");
+    let id = store::new_id("r");
+    let place = store::home().join("going").join(format!("{id}.json"));
+    engine::SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (w2, id2) = (w.clone(), id.clone());
+    let t = std::thread::spawn(move || engine::run(Start { workflow: w2, ..Default::default() }, id2, Default::default()).0);
+    // While the slow step goes, the run's place is on disk: keep a copy, as a crash would leave it.
+    let mut left = None;
+    for _ in 0..400 {
+        if let Some(p) = store::read_json(&place).filter(|p| p["node"] == "slow") {
+            left = Some(p);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let left = left.expect("the run's place was never written down");
+    let first = t.join().unwrap();
+    assert_eq!(first["status"], "success", "{first:#}");
+    assert!(!place.exists(), "a finished run leaves no place file");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "x");
+    // Now as if Joy Flow had died during the slow step: the file is there, the run says "running".
+    store::write_json(&place, &left).unwrap();
+    let mut r = first.clone();
+    r["status"] = json!("running");
+    store::save_run(&r).unwrap();
+    assert_eq!(store::close_stale_runs(), 1);
+    assert_eq!(engine::carry_on_stopped(), 1);
+    let done = wait_for_run(&id);
+    assert_eq!(done["status"], "success", "{done:#}");
+    assert_eq!(done["carried_on"], 1);
+    assert_eq!(done["result"][0]["done"], true);
+    assert_eq!(done["result"][0]["first"], 1);
+    assert_eq!(done["result"][0]["order"], 7);
+    // The steps before the stop were not done again; the one that was going and those after it were.
+    assert_eq!(done["steps"].as_array().unwrap().iter().map(|s| s["node"].as_str().unwrap()).collect::<Vec<_>>(), ["start", "a", "slow", "b", "c"]);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "xx");
+    assert!(!place.exists());
+
+    // A run that keeps taking Joy Flow down is not started a fourth time.
+    let mut again = left.clone();
+    again["carried_on"] = json!(3);
+    store::write_json(&place, &again).unwrap();
+    r["status"] = json!("running");
+    store::save_run(&r).unwrap();
+    store::close_stale_runs();
+    assert_eq!(engine::carry_on_stopped(), 0);
+    let gave_up = store::find_run(&id).unwrap();
+    assert_eq!(gave_up["status"], "interrupted");
+    assert!(gave_up["error"].as_str().unwrap().contains("4 times"), "{gave_up:#}");
+
+    // A run stopped by hand, or one that ended, is left alone even if a place file is found.
+    store::write_json(&place, &left).unwrap();
+    store::save_run(&first).unwrap();
+    assert_eq!(engine::carry_on_stopped(), 0);
+    assert!(!place.exists());
+
+    // "Leave it stopped" in the workflow's settings: nothing is written down.
+    w["settings"] = json!({"after_stop": "leave"});
+    let id3 = store::new_id("r");
+    let (rec, _) = engine::run(Start { workflow: w, ..Default::default() }, id3.clone(), Default::default());
+    engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(rec["status"], "success");
+    assert!(std::fs::read_dir(store::home().join("going")).map(|d| d.count()).unwrap_or(0) == 0);
+}

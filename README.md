@@ -73,7 +73,7 @@ Top level:
 | `edges` | The connections (below). |
 | `active` | `true` = switched on: its schedules, webhooks, forms and watchers are live. New and imported workflows start `false`. |
 | `about` | A sentence about it (optional). |
-| `settings` | Optional. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai, joycreate}`. Switched on, every step is held to the list. `settings.on_error` names a workflow (name or id) to run when a run fails; it gets `{flow, flow_id, error, step, run_id, started_by}`. |
+| `settings` | Optional. `settings.after_stop: "leave"` keeps a run that was going when Joy Flow stopped from carrying on at the next start. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai, joycreate}`. Switched on, every step is held to the list. `settings.on_error` names a workflow (name or id) to run when a run fails; it gets `{flow, flow_id, error, step, run_id, started_by}`. |
 | `id`, `created`, `updated` | Given by Joy Flow when it is saved. |
 
 A node:
@@ -168,6 +168,14 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 
 - **When something happens in JoyCreate** (`trigger.joycreate`): a start step for when Joy Flow runs beside JoyCreate. JoyCreate says what happened (`POST /api/events`) and every switched-on workflow that waits for that event starts with its details. The events: `mail:new`, `crm:lead`, `desk:ticket`, `calendar:soon`, `calendar:ended`, `sale:made`, `form:sent`, `file:shared`, `file:new`, `web:changed`, `reminder:due`. "Only if it mentions" narrows a start to entries that have that text. One workflow is started this way at most 60 times an hour.
 
+## Coming next: runs that carry on after a stop
+
+- **A run is no longer lost when Joy Flow stops in the middle of it** (a crash, a power cut, a restart, an update). Under `joyflow serve` a run's place is written down as it goes (`going/RUN.json`: what the steps so far gave and what is next). At the next start, every run that was going carries on from the step it was on, under the same run id; its record gets `carried_on: N`. The steps before that one are not done again. The step that was going is done again, since nobody can know how far it got.
+- The place is written before every step that changes something outside the run, and at most every quarter second through steps that only shape data, so the cost is small.
+- A run that was going three times when Joy Flow stopped is not started a fourth time.
+- `settings.after_stop: "leave"` (Settings: untick "carry the run on when it is back") keeps the old way for a workflow where doing a step twice would do harm: the run is marked `interrupted` and stays so.
+- A web call that was waiting for the run's answer when Joy Flow stopped gets no answer; the run still finishes.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -242,7 +250,7 @@ get_run.
 - `expr.rs`: the `{{ }}` language. `nodes.rs`: the steps. `sched.rs`: schedules (every-N,
   daily, weekly, cron, catch-up), folder and computer watching, mail, and the runs set aside
   for long waits and approvals; one tick a second.
-- `store.rs`: plain files under `~/.joy/flows` (workflows/, runs/, history/, parked/,
+- `store.rs`: plain files under `~/.joy/flows` (workflows/, runs/, history/, parked/, going/,
   credentials.json sealed with ChaCha20-Poly1305, secret.key, variables.json). Writes are
   write-then-rename.
 - `http.rs`: the API and `ui.html`, the editor (plain HTML + JS, no build step).
@@ -257,7 +265,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (63 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (81 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
