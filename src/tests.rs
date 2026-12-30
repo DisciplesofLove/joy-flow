@@ -2219,3 +2219,64 @@ fn a_chat_page_talks_to_a_workflow() {
     let runs = store::runs(saved["id"].as_str().unwrap(), 20);
     assert!(runs.len() >= 7 && runs.iter().all(|r| r["mode"] == "chat"), "{runs:?}");
 }
+
+#[test]
+fn ai_use_is_counted_priced_and_scored() {
+    let _h = test_home("usage");
+    use crate::usage;
+    // What a call costs: the service's own figure, nothing on this computer, else your price list.
+    assert_eq!(usage::cost("https://api.example.com/v1/chat/completions", "big-1", 1000, 1000, &json!(0.0123)), Some(0.0123));
+    assert_eq!(usage::cost("http://127.0.0.1:33090/v1/chat/completions", "qwen", 5000, 5000, &Value::Null), Some(0.0));
+    assert_eq!(usage::cost("http://localhost:11434/v1", "qwen", 1, 1, &Value::Null), Some(0.0));
+    assert_eq!(usage::cost("https://api.example.com/v1", "big-1", 1000, 1000, &Value::Null), None);
+    assert!(usage::save_prices(&json!({"big": {"in": -1, "out": 2}})).is_err());
+    usage::save_prices(&json!({"Big": {"in": 2, "out": 10}, "big-1-mini": {"in": 0.5, "out": 1}})).unwrap();
+    assert_eq!(usage::cost("https://api.example.com/v1", "vendor/BIG-1", 1_000_000, 100_000, &Value::Null), Some(3.0));
+    assert_eq!(usage::cost("https://api.example.com/v1", "big-1-mini", 1_000_000, 1_000_000, &Value::Null), Some(1.5));
+    assert_eq!(usage::cost("https://127.0.0.1.evil.example/v1", "other", 10, 10, &Value::Null), None);
+
+    // A stand-in AI that reports its tokens: two answers, then a mark of 4 and a mark of 2.
+    let answers = ["Paris.", "No idea.", "{\"score\": 4, \"reason\": \"Right and short.\"}", "{\"score\": 2, \"reason\": \"Does not answer.\"}"];
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = fake_service(move |_| {
+        let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ("application/json".into(), json!({"model": "tiny", "choices": [{"message": {"content": answers[i.min(3)]}}], "usage": {"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40}}).to_string())
+    });
+    let url = format!("http://127.0.0.1:{port}");
+    let flow = |cap: u64| {
+        let mut w = wf(
+            &[
+                ("start", "trigger.manual", json!({"data": [{"q": "Capital of France?"}, {"q": "Capital of Atlantis?"}]})),
+                ("each", "logic.loop", json!({"size": 1})),
+                ("ask", "ai.ask", json!({"prompt": "{{ $json.q }}", "url": url, "into": "answer"})),
+                ("mark", "ai.score", json!({"text": "{{ $json.answer }}", "question": "{{ $json.q }}", "url": url, "least": 3})),
+            ],
+            &["start>ask", "ask>mark"],
+        );
+        w["nodes"].as_array_mut().unwrap().remove(1);
+        w["id"] = json!("wai");
+        w["name"] = json!("Asker");
+        w["settings"] = json!({"ai_tokens_per_run": cap});
+        w
+    };
+    let (record, r) = go(flow(0), vec![]);
+    let r = r.unwrap();
+    assert_eq!(record["status"], "success", "{record:#}");
+    // Four calls of 40 tokens, free because the model is on this computer; the marks average 3.
+    assert_eq!(record["ai"], json!({"calls": 4, "tokens_in": 120, "tokens_out": 40, "tokens": 160, "cost": 0.0, "scores": [4.0, 2.0], "score": 3.0}), "{record:#}");
+    assert_eq!((record["steps"][1]["ai"]["calls"].clone(), record["steps"][2]["ai"]["score"].clone()), (json!(2), json!(3.0)));
+    assert!(record["steps"][0].get("ai").is_none());
+    // The low mark goes out of its own output, with the reason.
+    assert_eq!((record["steps"][2]["out"]["main"].clone(), record["steps"][2]["out"]["low"].clone()), (json!(1), json!(1)));
+    assert!(r.iter().any(|i| i["score"] == 2 && i["score_reason"] == "Does not answer."), "{r:?}");
+
+    // The run board adds it up per workflow.
+    let s = store::run_stats(0);
+    assert_eq!(s["total"]["ai"], json!({"calls": 4, "tokens_in": 120, "tokens_out": 40, "tokens": 160, "cost": 0.0, "score": 3.0, "scored": 2}), "{s:#}");
+    assert_eq!(s["workflows"][0]["ai"]["tokens"], 160);
+
+    // An allowance of 50 tokens: the second call is let through at 40 used, the third refused.
+    let (record, _) = go(flow(50), vec![]);
+    assert!(record["error"].as_str().unwrap().contains("used its AI allowance (80 of 50 tokens)"), "{record:#}");
+    assert_eq!(record["ai"]["calls"], 2);
+}

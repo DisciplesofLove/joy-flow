@@ -553,6 +553,8 @@ fn api(req: &Req) -> Api {
                 Err(missing("sign-in"))
             }
         }
+        ("GET", ["ai-prices"]) => Ok((200, crate::usage::prices())),
+        ("PUT", ["ai-prices"]) => crate::usage::save_prices(&body_json(req).map_err(bad)?).map(|v| (200, v)).map_err(bad),
         ("GET", ["variables"]) => Ok((200, store::variables())),
         ("PUT", ["variables"]) => {
             let b = body_json(req).map_err(bad)?;

@@ -412,6 +412,13 @@ pub fn run_stats(since_ms: i64) -> Value {
         if key == "ok" || key == "failed" {
             slowest.entry(wid).or_default().push(r["ms"].as_u64().unwrap_or(0));
         }
+        // What the run's AI steps used and how its answers were marked.
+        if r["ai"].is_object() {
+            let mut t = crate::usage::Tally::default();
+            t.add_value(s.get("ai").unwrap_or(&Value::Null));
+            t.add_value(&r["ai"]);
+            s["ai"] = t.value();
+        }
     }
     let mut total = json!({"runs": 0, "ok": 0, "failed": 0, "going": 0});
     for (wid, s) in by.iter_mut() {
@@ -421,9 +428,22 @@ pub fn run_stats(since_ms: i64) -> Value {
         ms.sort_unstable();
         s["avg_ms"] = json!(if ms.is_empty() { 0 } else { ms.iter().sum::<u64>() / ms.len() as u64 });
         s["slowest_ms"] = json!(ms.last().copied().unwrap_or(0));
+        if s.get("ai").map(|a| a.is_object()).unwrap_or(false) {
+            let mut t = crate::usage::Tally::default();
+            t.add_value(total.get("ai").unwrap_or(&Value::Null));
+            t.add_value(&s["ai"]);
+            total["ai"] = t.value();
+            // The marks themselves are not sent, only how many and their average.
+            s["ai"]["scored"] = json!(s["ai"]["scores"].as_array().map(|a| a.len()).unwrap_or(0));
+            s["ai"].as_object_mut().unwrap().remove("scores");
+        }
         for k in ["runs", "ok", "failed", "going"] {
             total[k] = json!(total[k].as_u64().unwrap_or(0) + s[k].as_u64().unwrap_or(0));
         }
+    }
+    if let Some(a) = total.get_mut("ai").and_then(|a| a.as_object_mut()) {
+        let n = a.remove("scores").and_then(|s| s.as_array().map(|x| x.len())).unwrap_or(0);
+        a.insert("scored".into(), json!(n));
     }
     by.sort_by(|a, b| (b.1["failed"].as_u64(), b.1["runs"].as_u64()).cmp(&(a.1["failed"].as_u64(), a.1["runs"].as_u64())));
     json!({"since": since, "total": total, "workflows": by.into_iter().map(|(_, s)| s).collect::<Vec<_>>()})

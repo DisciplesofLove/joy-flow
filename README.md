@@ -82,7 +82,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 70 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 71 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -227,6 +227,15 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - A program can talk to it too: `POST /chat/PATH` with `{"message": "...", "session": "..."}` answers `{"ok", "reply", "session", "run"}`.
 - The template "A chat that checks before it answers" puts Guardrails between the chat and the local AI.
 
+### What the AI used, what it cost, how good it was
+
+Every AI step is counted, with nothing to set up.
+
+- **On each step and each run**: calls, tokens in and out, and the cost (`ai` in the run's record: `calls`, `tokens_in`, `tokens_out`, `tokens`, `cost`). The editor shows it when a run ends, and All runs adds it up per workflow and in total. A workflow called by another counts for the run that called it.
+- **Cost** is the service's own figure when it reports one, 0 for a model on this computer, and else comes from your price list (All runs, "AI prices"; `GET`/`PUT /api/ai-prices`: a model's name or part of it, with dollars per million tokens in and out). A call with no price known is shown as "not priced". Joy Flow ships no price list of its own, so nothing is guessed.
+- **An allowance**: "Most AI tokens in one run" (`settings.ai_tokens_per_run`). Once a run has used it, its next AI call is refused and the run fails, so a loop can't run up a bill.
+- **Scores**: the "Score an answer" step (`ai.score`) has the AI mark a text from 1 to 5 against what you ask of it, in plain words. The mark and its reason go on the item, marks under the pass mark go out of `low`, and All runs shows each workflow's average, so you can see whether a change made the answers better or worse.
+
 ### Guardrails
 
 The Guardrails step (`ai.guard`) checks text before it goes to an AI, a customer or another app. Its built-in checks run on this computer and need no model:
@@ -296,6 +305,8 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `DELETE /api/runs/RUN` | Remove it from the history. |
 | `GET /api/approvals`, `POST /api/approvals/ID` | Questions from "Wait for approval"; answer with `{"approve": true, "note": "..."}`. |
 | `GET /api/credentials`, `POST /api/credentials`, `POST /api/credentials/NAME/test`, `DELETE /api/credentials/NAME` | Saved sign-ins (connections). Secrets are sealed on disk and never sent back. |
+| `GET /api/ai-prices`, `PUT /api/ai-prices` | Your price list for AI models (dollars per million tokens in and out). |
+| `GET /api/ai-prices`, `PUT /api/ai-prices` | Your price list for AI models (dollars per million tokens in and out). |
 | `GET /api/variables`, `PUT /api/variables` | The `$vars` object. |
 | `POST /api/build` | `{"text": "plain words", "current": workflow?, "ai": connection?}` gives a workflow for the canvas (not saved). |
 | `GET /api/templates`, `POST /api/templates/ID/use` | Ready-made workflows. |
@@ -346,7 +357,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (88 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (89 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

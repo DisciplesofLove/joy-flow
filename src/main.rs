@@ -54,6 +54,7 @@ mod pg;
 mod sched;
 mod store;
 mod tables;
+mod usage;
 mod templates;
 mod watch;
 #[cfg(test)]

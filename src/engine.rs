@@ -79,6 +79,8 @@ pub struct Exec {
     pub secrets: Vec<String>,
     /// Secrets read with `$secret.NAME` during the run; blanked from the history like the others.
     pub revealed: Mutex<Vec<String>>,
+    /// What the run's AI steps have used so far.
+    pub ai: Arc<crate::usage::Meter>,
     pub respond: Option<Sender<Value>>,
     pub result: Option<Items>,
     pub trigger_items: Items,
@@ -229,6 +231,7 @@ impl Exec {
         let mut tries = 0u64;
         let pinned = node["pinned"].as_array().filter(|p| !p.is_empty() && matches!(self.mode.as_str(), "manual" | "test")).cloned();
         self.log.clear();
+        let ai_before = self.ai.now();
         let outcome: Result<Ports, String> = if node["disabled"] == true {
             Ok(vec![("main".to_string(), inputs.get("main").cloned().unwrap_or_default())])
         } else if let Some(p) = &pinned {
@@ -286,6 +289,10 @@ impl Exec {
             }
         }
         record["ms"] = json!(t0.elapsed().as_millis() as u64);
+        let used = self.ai.now().since(&ai_before);
+        if !used.is_empty() {
+            record["ai"] = used.value();
+        }
         let record = self.clean(record);
         self.steps.push(record);
         result
@@ -444,6 +451,10 @@ impl Exec {
         if self.carried_on > 0 {
             r["carried_on"] = json!(self.carried_on);
         }
+        let used = self.ai.now();
+        if !used.is_empty() {
+            r["ai"] = used.value();
+        }
         if status != "running" && status != "waiting" {
             r["finished"] = json!(crate::clock::iso(crate::clock::now_ms()));
         }
@@ -474,6 +485,7 @@ const PARKED: &str = "\u{1}set aside";
 /// Runs a workflow here and now, on this thread. Returns (the run's record, its result).
 pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, Result<Items, String>) {
     let timeout = start.workflow["settings"]["timeout_s"].as_u64().filter(|t| *t > 0);
+    let ai_cap = start.workflow["settings"]["ai_tokens_per_run"].as_u64().unwrap_or(0);
     let mut resume = start.resume.take();
     let given = resume.as_mut().and_then(|r| r.trigger_items.take());
     let mut exec = Exec {
@@ -487,6 +499,7 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         stop,
         secrets: Vec::new(),
         revealed: Mutex::new(Vec::new()),
+        ai: Arc::new(crate::usage::Meter::new(ai_cap)),
         respond: start.respond,
         result: resume.as_mut().and_then(|r| r.result.take()),
         trigger_items: given.unwrap_or(if start.data.is_empty() { vec![json!({})] } else { start.data }),
