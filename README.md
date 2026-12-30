@@ -23,6 +23,7 @@ taken from any of them. Licence: Apache-2.0 (see `LICENSE`).
     joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME   apps, and adding your own
     joyflow pack NAME [FILE]      a workflow as a signed package
     joyflow trust | plugin | share   signers this computer knows, plug-in steps, other computers
+    joyflow shelf [add | remove | take | make]   free signed workflows on the web
     joyflow receipt RUN | check FILE [DATA] | id NAME | name NAME.joy | whose NAME.joy   signed run receipts
     joyflow mcp                   Joy Flow as an MCP tool server (stdio)
     joyflow import --joycreate [DIR]   bring in every flow JoyCreate has saved
@@ -277,6 +278,16 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - The step's log says which computer did what.
 - If a computer does the work and the answer is lost on the way back, the work is sent to another, so it can be done twice. Use it for work that is safe to repeat.
 - Tested with one process playing the computers (two that answer, one that is off). Not yet tried between two real PCs.
+
+### Shelves: workflows people share
+
+A shelf is a folder on any web server: one `shelf.json` and the signed workflow packages it lists. It is the free half of a marketplace; nothing on a shelf is paid for.
+
+- **Make one:** `joyflow shelf make FOLDER "NAME" WORKFLOW...` writes a signed package per workflow and the `shelf.json`. Put the folder on a web server and give people the address of `shelf.json`.
+- **Take from one:** "Start from a template", then "Workflows other people share": paste a shelf's address, see what is on it and who signed each, click one. Or `joyflow shelf add ADDRESS`, `joyflow shelf`, `joyflow shelf take ADDRESS PACKAGE`.
+- **What is checked:** the package's signature, that it is the very workflow the shelf listed (its content ID), and that the signer is the one the shelf named. It arrives switched off with its allow-list on, and says whether you know the signer.
+- Shelf addresses are https (or this computer). A package sits beside its shelf or at a whole https address.
+- Paid workflows and a listing in Joy Marketplace are not part of this.
 
 ### A builder that tests its own work
 

@@ -14,6 +14,7 @@
 //!   joyflow export WORKFLOW             print a workflow
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
 //!   joyflow trust [add KEY NAME | remove KEY | me NAME]   whose packages this computer knows
+//!   joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]   free signed workflows on the web
 //!   joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy   signed run receipts
 //!   joyflow templates [ID]              the ready-made workflows; with an id, saves one
 //!   joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME
@@ -55,6 +56,7 @@ mod plugin;
 mod pg;
 mod receipt;
 mod sched;
+mod shelf;
 mod signed;
 mod store;
 mod tables;
@@ -246,6 +248,42 @@ fn real_main() -> Result<(), String> {
                     println!("signed and written to {file}");
                 }
                 None => println!("{pkg}"),
+            }
+            Ok(())
+        }
+        "shelf" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("add") => {
+                    let shelf = shelf::add(&arg(2)?)?;
+                    println!("added '{}' with {} workflows", expr::text(&shelf["name"]), shelf["items"].as_array().map(|i| i.len()).unwrap_or(0));
+                }
+                Some("remove") => shelf::remove(&arg(2)?)?,
+                // joyflow shelf make FOLDER "SHELF NAME" WORKFLOW...
+                Some("make") => {
+                    let wfs = args[4.min(args.len())..].iter().map(|n| find(n)).collect::<Result<Vec<_>, _>>()?;
+                    if wfs.is_empty() {
+                        return Err("name the workflows to put on the shelf: joyflow shelf make FOLDER \"SHELF NAME\" WORKFLOW...".into());
+                    }
+                    let made = shelf::make(&arg(2)?, &arg(3)?, &wfs)?;
+                    println!("{} signed workflows and shelf.json written to {}. Put the folder on a web server and give people the address of shelf.json.", made["items"].as_array().map(|i| i.len()).unwrap_or(0), arg(2)?);
+                }
+                // joyflow shelf take ADDRESS PACKAGE
+                Some("take") => {
+                    let (wf, from) = shelf::take(&arg(2)?, &arg(3)?)?;
+                    let saved = store::save_workflow(wf)?;
+                    println!("brought in '{}' (switched off), signed by {}{}", expr::text(&saved["name"]), expr::text(&from["signed_by"]), if from["known"] == true { "" } else { ", a signer this computer does not know" });
+                }
+                _ => {
+                    for s in shelf::list() {
+                        println!("{}  ({})", expr::text(&s["name"]), expr::text(&s["address"]));
+                        if let Some(e) = s["error"].as_str() {
+                            println!("  can't be read: {e}");
+                        }
+                        for i in s["items"].as_array().into_iter().flatten() {
+                            println!("  {}  [{}]  signed by {}{}", expr::text(&i["name"]), expr::text(&i["package"]), expr::text(&i["signed_by"]), if i["known"] == true { "" } else { " (not known here)" });
+                        }
+                    }
+                }
             }
             Ok(())
         }
@@ -519,6 +557,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
+            println!("  joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]");
             println!("  joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy");
             println!("  joyflow steps                       the kinds of step");
             println!("  joyflow signin list | set NAME KIND field=value... | remove NAME");

@@ -289,6 +289,17 @@ fn api(req: &Req) -> Api {
             sched::CHANGED.store(true, Ordering::Relaxed);
             Ok((201, w))
         }
+        ("GET", ["shelves"]) => Ok((200, json!(crate::shelf::list()))),
+        ("POST", ["shelves"]) => crate::shelf::add(&text(&body_json(req).map_err(bad)?["address"])).map(|s| (201, s)).map_err(bad),
+        ("POST", ["shelves", "remove"]) => crate::shelf::remove(&text(&body_json(req).map_err(bad)?["address"])).map(|_| (200, json!({"removed": true}))).map_err(bad),
+        ("POST", ["shelves", "take"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let (wf, from) = crate::shelf::take(&text(&b["address"]), &text(&b["package"])).map_err(bad)?;
+            let mut w = store::save_workflow(wf).map_err(bad)?;
+            sched::CHANGED.store(true, Ordering::Relaxed);
+            w["note"] = json!(if from["known"] == true { format!("Signed by {}, a signer you know. It arrives switched off.", text(&from["signed_by"])) } else { format!("Signed by someone this computer doesn't know yet, who calls themself '{}'. Look at what it may touch (Settings) before you switch it on.", text(&from["signed_by"])) });
+            Ok((201, w))
+        }
         ("GET", ["trust"]) => Ok((200, crate::pack::who().map_err(bad)?)),
         ("POST", ["trust"]) => {
             let b = body_json(req).map_err(bad)?;
