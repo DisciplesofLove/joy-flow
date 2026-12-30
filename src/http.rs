@@ -162,6 +162,9 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
     if let Some(rest) = path.strip_prefix("/webhook-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/webhook/").map(|r| (r, false))).or_else(|| path.strip_prefix("/hook/").map(|r| (r, false))) {
         return webhook(stream, &req, rest.0, rest.1);
     }
+    if let Some(rest) = path.strip_prefix("/chat-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/chat/").map(|r| (r, false))) {
+        return chat(stream, &req, rest.0, rest.1);
+    }
     if let Some(rest) = path.strip_prefix("/form-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/form/").map(|r| (r, false))) {
         return form(stream, &req, rest.0, rest.1);
     }
@@ -795,6 +798,102 @@ fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     }
     let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "form".into(), data: vec![Value::Object(item)], ..Default::default() });
     send(stream, 200, "text/html; charset=utf-8", &[("X-Joy-Run".into(), run)], page(&title, &format!("<h1>{}</h1><p>{}</p>", html(&title), html(&p("thanks", "Thank you.")))).as_bytes());
+}
+
+/// The words of a run's result that a chat shows: the named field, else the first usual one.
+pub fn chat_answer(result: &Value, field: &str) -> String {
+    let item = match result {
+        Value::Array(a) => a.last().cloned().unwrap_or(Value::Null),
+        o => o.clone(),
+    };
+    let said = |v: &Value| match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Null | Value::String(_) => None,
+        o => Some(serde_json::to_string_pretty(o).unwrap_or_default()),
+    };
+    let field = field.trim();
+    if !field.is_empty() {
+        return said(&crate::expr::get_path(&item, field)).unwrap_or_default();
+    }
+    ["reply", "answer", "text", "message", "output"].iter().find_map(|k| said(&item[*k])).or_else(|| said(&item)).unwrap_or_default()
+}
+
+fn chat_file(wid: &str, session: &str) -> std::path::PathBuf {
+    store::home().join("chats").join(wid).join(format!("{session}.json"))
+}
+
+/// A chat trigger: GET gives the chat page (or a session's talk so far), POST one message.
+/// The message starts a run and the caller waits for what the workflow ends with.
+fn chat(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
+    let rest = rest.trim_matches('/');
+    let found = (if test { store::workflows() } else { crate::limits::live_workflows() }).into_iter().find_map(|w| {
+        let node = w["nodes"].as_array()?.iter().find(|n| n["type"] == "trigger.chat" && n["disabled"] != true && n["params"]["path"].as_str().unwrap_or("my-chat").trim_matches('/') == rest)?;
+        Some((w.clone(), node.clone()))
+    });
+    let Some((wf, node)) = found else {
+        return send(stream, 404, "text/html; charset=utf-8", &[], b"<!doctype html><meta charset=utf-8><title>No chat here</title><body style='font:16px system-ui;background:#0f1320;color:#e8ebf5;padding:40px'><h1>No chat here</h1><p>No switched-on workflow has a chat at this address.</p>");
+    };
+    let p = |name: &str, default: &str| match &node["params"][name] {
+        Value::Null => default.to_string(),
+        v => text(v),
+    };
+    let wid = text(&wf["id"]);
+    let turns = node["params"]["turns"].as_f64().unwrap_or(10.0).clamp(0.0, 100.0) as usize;
+    // A session is the browser's own random name for one talk; only safe characters reach the disk.
+    let safe = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect() };
+    if req.method != "POST" {
+        if let Some(s) = req.query.get("history") {
+            let s = safe(s);
+            let h = if s.is_empty() { None } else { store::read_json(&chat_file(&wid, &s)) };
+            return reply(stream, 200, &json!({"history": h.unwrap_or(json!([]))}));
+        }
+        let page = include_str!("chat.html").replace("__TITLE__", &html(&p("title", "Chat"))).replace("__PLACEHOLDER__", &html(&p("placeholder", "Type a message"))).replace("__HELLO__", &json!(p("hello", "")).to_string().replace('<', "\\u003c"));
+        return send(stream, 200, "text/html; charset=utf-8", &[], page.as_bytes());
+    }
+    let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+    let message = text(&body["message"]);
+    if message.trim().is_empty() {
+        return fail(stream, 400, "send {\"message\": \"...\"}");
+    }
+    if message.len() > 100_000 {
+        return fail(stream, 413, "that message is too long");
+    }
+    let session = Some(safe(&text(&body["session"]))).filter(|s| !s.is_empty()).unwrap_or_else(|| store::new_id("c"));
+    let file = chat_file(&wid, &session);
+    let mut history: Vec<Value> = if turns == 0 { vec![] } else { store::read_json(&file).and_then(|h| h.as_array().cloned()).unwrap_or_default() };
+    if engine::admit(&wf).is_err() {
+        return reply(stream, 429, &json!({"ok": false, "reply": "This chat is busy just now. Please send that again in a minute.", "session": session}));
+    }
+    let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let item = json!({"message": message, "session": session, "history": history, "sent": crate::clock::iso(crate::clock::now_ms())});
+    let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "chat".into(), data: vec![item], respond: Some(tx), depth: 0, resume: None });
+    let mut keep = true;
+    let (ok, said) = match rx.recv_timeout(Duration::from_secs(limit + 5)) {
+        Ok(a) if a["status"] == 200 => {
+            // A workflow that ends with remember: false (a message Guardrails blocked, say)
+            // keeps that turn out of the talk, so it is not handed to a later run.
+            let last = match &a["body"] {
+                Value::Array(items) => items.last().cloned().unwrap_or(Value::Null),
+                o => o.clone(),
+            };
+            keep = last["remember"] != false;
+            (true, chat_answer(&a["body"], &p("reply", "")))
+        }
+        Ok(a) if a["status"] == 202 => (true, "I have passed this on and am waiting for an answer.".to_string()),
+        // The reason stays in the run's record; the person chatting is not shown the workflow's insides.
+        Ok(a) => (false, if test { format!("The workflow failed: {}", text(&a["body"]["error"])) } else { "Sorry, something went wrong on my side. Please try again.".to_string() }),
+        Err(_) => (false, "That is taking longer than expected. Please try again in a moment.".to_string()),
+    };
+    let said = if said.trim().is_empty() { "(The workflow finished without an answer.)".to_string() } else { said };
+    if ok && keep && turns > 0 {
+        history.push(json!({"role": "user", "content": message}));
+        history.push(json!({"role": "assistant", "content": said}));
+        let extra = history.len().saturating_sub(turns * 2);
+        history.drain(..extra);
+        store::write_json(&file, &Value::Array(history)).ok();
+    }
+    reply(stream, 200, &json!({"ok": ok, "reply": said, "session": session, "run": run}))
 }
 
 /// A plain call to the local service (the command line uses it): (status, body).

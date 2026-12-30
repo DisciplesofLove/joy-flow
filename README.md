@@ -82,7 +82,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 69 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 70 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -216,6 +216,17 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `joyflow test NAME [TEST]` runs them and ends with exit code 1 if one fails; `POST /api/workflows/ID/tests` (`{"workflow": {...}?, "only": "name"?}`) and the MCP tool `test_workflow` answer `{tests, passed, failed, results: [{name, ok, why, run, ms}]}`. `POST /api/runs/RUN/as-test` gives a test made from a run.
 - A test run is kept in the history as started by `test`; it starts no failure workflow and is left out of the run board's counts.
 
+### A chat page for a workflow
+
+The "When a chat message arrives" start (`trigger.chat`) gives a workflow its own chat page at `http://127.0.0.1:5670/chat/` plus the path you choose. No other program is needed.
+
+- Each message starts a run with `message`, `session` (one talk in one browser) and `history` (the talk so far as `[{role, content}]`, ready for an AI step). The run is in the history as started by `chat`.
+- What the workflow ends with is shown as the answer: the field you name, else the last item's `reply`, `answer`, `text`, `message` or `output`.
+- The talk is remembered per session for as many turns as you set (10 by default), in `chats/` under Joy Flow's folder, and is shown again when the page is reloaded. "New chat" starts a fresh one. A run that ends with `remember: false` answers but keeps its turn out of the talk.
+- When a run fails, the person chatting is told only that something went wrong; the reason is in the run. `/chat-test/PATH` works while the workflow is off, runs the draft and shows the reason.
+- A program can talk to it too: `POST /chat/PATH` with `{"message": "...", "session": "..."}` answers `{"ok", "reply", "session", "run"}`.
+- The template "A chat that checks before it answers" puts Guardrails between the chat and the local AI.
+
 ### Guardrails
 
 The Guardrails step (`ai.guard`) checks text before it goes to an AI, a customer or another app. Its built-in checks run on this computer and need no model:
@@ -335,7 +346,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (87 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (88 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

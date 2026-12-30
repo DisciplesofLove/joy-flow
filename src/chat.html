@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>__TITLE__</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{font:16px system-ui,sans-serif;background:#0f1320;color:#e8ebf5;display:flex;justify-content:center}
+main{width:100%;max-width:720px;display:flex;flex-direction:column;height:100%}
+header{padding:18px 20px 12px;border-bottom:1px solid #2a3150;display:flex;align-items:center;gap:12px}
+h1{font-size:19px;margin:0;flex:1}
+#new{background:none;border:1px solid #2a3150;color:#aab1c9;border-radius:8px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+#log{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:84%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45}
+.you{align-self:flex-end;background:#6d7cff;color:#fff;border-bottom-right-radius:4px}
+.it{align-self:flex-start;background:#181d2e;border:1px solid #2a3150;border-bottom-left-radius:4px}
+.bad{border-color:#b4545c;color:#f0b6bb}
+.wait{color:#aab1c9;font-style:italic}
+form{display:flex;gap:10px;padding:14px 20px 20px;border-top:1px solid #2a3150}
+textarea{flex:1;resize:none;height:48px;max-height:160px;padding:12px;border-radius:10px;border:1px solid #2a3150;background:#181d2e;color:inherit;font:inherit}
+button[type=submit]{padding:0 20px;border:0;border-radius:10px;background:#6d7cff;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+</style></head><body><main>
+<header><h1>__TITLE__</h1><button id="new" type="button" title="Forget this talk and start again">New chat</button></header>
+<div id="log" aria-live="polite"></div>
+<form id="f"><textarea id="t" placeholder="__PLACEHOLDER__" aria-label="Your message" autofocus></textarea><button type="submit" id="go">Send</button></form>
+</main><script>
+const hello=__HELLO__,key="joyflow-chat-"+location.pathname;
+const log=document.getElementById("log"),t=document.getElementById("t"),go=document.getElementById("go");
+const fresh=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("");
+let session=localStorage.getItem(key);if(!session){session=fresh();localStorage.setItem(key,session)}
+function say(who,text,extra){const d=document.createElement("div");d.className="m "+who+(extra?" "+extra:"");d.textContent=text;log.append(d);log.scrollTop=log.scrollHeight;return d}
+async function load(){log.textContent="";if(hello)say("it",hello);try{const r=await fetch(location.pathname+"?history="+session);const h=await r.json();(h.history||[]).forEach(m=>say(m.role=="user"?"you":"it",m.content))}catch(e){}}
+async function send(){const text=t.value.trim();if(!text||go.disabled)return;t.value="";say("you",text);const w=say("it","Thinking...","wait");go.disabled=true;
+  try{const r=await fetch(location.pathname,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:text,session})});const a=await r.json();w.className="m it"+(a.ok?"":" bad");w.textContent=a.reply||"(no answer)"}
+  catch(e){w.className="m it bad";w.textContent="The message could not be sent. Is Joy Flow still running?"}
+  go.disabled=false;log.scrollTop=log.scrollHeight;t.focus()}
+document.getElementById("f").addEventListener("submit",e=>{e.preventDefault();send()});
+t.addEventListener("keydown",e=>{if(e.key=="Enter"&&!e.shiftKey){e.preventDefault();send()}});
+document.getElementById("new").addEventListener("click",()=>{session=fresh();localStorage.setItem(key,session);load()});
+load();
+</script></body></html>

@@ -62,6 +62,11 @@ fn all() -> Vec<(&'static str, &'static str, &'static str, Value)> {
             {"id": "t", "type": "trigger.form", "name": "Ask the helper", "params": {"path": "helper", "title": "What should I do?", "fields": "task: The task (long) *", "thanks": "Working on it. The answer will show as a notification."}},
             {"id": "a", "type": "ai.agent", "name": "The helper", "params": {"task": "{{ $json.task }}", "web": true, "folder": "~/Helper", "max_rounds": 8, "into": "answer"}, "after": "t"},
             {"id": "n", "type": "sys.notify", "name": "Show the answer", "params": {"title": "The helper is done", "body": "{{ $json.answer }}"}, "after": "a"}]})),
+        ("safe-chat", "AI", "A chat page for the AI on this computer. Each message is checked first: private data, keys and attempts to redirect the AI never reach the model.", json!({"name": "A chat that checks before it answers", "steps": [
+            {"id": "t", "type": "trigger.chat", "name": "A message arrives", "params": {"path": "assistant", "title": "Assistant", "hello": "Hello. What can I do for you?", "reply": "reply"}},
+            {"id": "g", "type": "ai.guard", "name": "Check it first", "params": {"text": "{{ $json.message }}"}, "after": "t"},
+            {"id": "a", "type": "ai.ask", "name": "Answer", "params": {"prompt": "{{ $json.message }}", "system": "You are a helpful assistant. Answer briefly and plainly.", "memory": "chat-{{ $json.session }}", "into": "reply"}, "after": "g"},
+            {"id": "n", "type": "data.set", "name": "Say why not", "params": {"fields": [{"name": "reply", "value": "I can't take that message as it is: it holds {{ $json.guard.why }}. Please send it without that."}, {"name": "remember", "value": "{{ false }}"}], "keep": false}, "after": "g.blocked"}]})),
         ("when-it-fails", "Safety", "When any workflow fails, writes it to a log and shows you what went wrong.", json!({"name": "Tell me when something fails", "steps": [
             {"id": "t", "type": "trigger.error", "name": "A workflow failed", "params": {}},
             {"id": "w", "type": "file.write", "name": "Log it", "params": {"path": "~/Documents/joyflow-failures.log", "content": "{{ $now }} {{ $json.workflow }}: {{ $json.error }}\n", "how": "add to the end"}, "after": "t"},

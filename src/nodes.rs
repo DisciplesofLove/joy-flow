@@ -65,6 +65,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "fields", "label": "Questions (one per line: name: Label)", "kind": "long", "default": "name: Your name *\nemail: Email (email)\nmessage: Message (long)", "help": "Add * for a must-fill question. Kinds in brackets: (long) (email) (number) (date) (yes) or (pick: a, b, c)."},
                 {"name": "button", "label": "Button", "kind": "text", "default": "Send"},
                 {"name": "thanks", "label": "Words shown after sending", "kind": "text", "default": "Thank you. Your answers were sent."}])),
+            k("trigger.chat", "When a chat message arrives", "Start", "Gives the workflow its own chat page on this computer. Each message starts a run; what the workflow ends with is shown as the answer.", NONE, M, json!([
+                {"name": "path", "label": "Address ends with", "kind": "text", "default": "my-chat", "help": "The chat is at http://127.0.0.1:5670/chat/ plus this. Each run starts with message, session and history (the talk so far)."},
+                {"name": "title", "label": "Title", "kind": "text", "default": "Chat"},
+                {"name": "hello", "label": "First words shown", "kind": "text", "default": "Hello. How can I help?"},
+                {"name": "placeholder", "label": "Words in the empty box", "kind": "text", "default": "Type a message"},
+                {"name": "reply", "label": "Field that holds the answer", "kind": "text", "default": "", "help": "Empty = the last step's reply, answer, text, message or output field, whichever is there."},
+                {"name": "turns", "label": "Turns of the talk to remember", "kind": "number", "default": 10, "help": "They arrive as history: [{role, content}], ready for an AI step. 0 = remember nothing. A run that ends with remember: false keeps its turn out of the talk."}])),
             k("trigger.webhook", "When a web address is called", "Start", "Starts when something calls this workflow's address on this computer.", NONE, M, json!([
                 {"name": "path", "label": "Address ends with", "kind": "text", "default": "my-hook", "help": "The full address is http://127.0.0.1:5670/webhook/ plus this."},
                 {"name": "method", "label": "Method", "kind": "choice", "options": ["any", "GET", "POST", "PUT", "DELETE"], "default": "any"},
