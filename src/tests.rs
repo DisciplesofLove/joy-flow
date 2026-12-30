@@ -1009,6 +1009,24 @@ fn work_is_sent_to_another_computer() {
     assert!(go(here(step.clone()), vec![json!({"n": 1})]).1.unwrap_err().contains("not single steps"));
     crate::peer::save(true, true, false).unwrap();
     assert_eq!(ok(here(step), vec![json!({"n": 1})]), vec![json!({"n": 1, "there": 2})]);
+    // A pool: two names for the computer that is there, and one that is off. The work still gets done.
+    crate::creds::save("second", "joyflow", &json!({"url": format!("http://127.0.0.1:{port}"), "token": token})).unwrap();
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    crate::creds::save("switched off", "joyflow", &json!({"url": format!("http://127.0.0.1:{gone}"), "token": token})).unwrap();
+    let pool = |params: Value| wf(&[("start", "trigger.manual", json!({})), ("p", "remote.pool", params)], &["start>p"]);
+    let five: Vec<Value> = (1..=5).map(|n| json!({"n": n})).collect();
+    let doubled: Vec<Value> = (1..=5).map(|n| json!({"n": n, "double": n * 2})).collect();
+    let (record, r) = go(pool(json!({"computers": "switched off\nthe other one\nsecond", "workflow": "Doubler"})), five.clone());
+    assert_eq!(r.unwrap(), doubled);
+    assert!(record.to_string().contains("ran on the other one") && !record.to_string().contains(&token), "{record:#}");
+    // Shared out: both that answer get a part, and the order is kept.
+    let (record, r) = go(pool(json!({"computers": ["the other one", "switched off", "second"], "workflow": "Doubler", "items": "shared out among the computers"})), five.clone());
+    assert_eq!(r.unwrap(), doubled);
+    assert!(record.to_string().contains("3 items ran on the other one") && record.to_string().contains("2 items ran on second"), "{record:#}");
+    // Nobody home, a workflow that is not there, and an empty list are said plainly.
+    assert!(go(pool(json!({"computers": "switched off", "workflow": "Doubler"})), five.clone()).1.unwrap_err().contains("none of the 1 computers can be reached"));
+    assert!(go(pool(json!({"computers": "second", "workflow": "Nothing"})), five.clone()).1.unwrap_err().contains("no workflow 'Nothing'"));
+    assert!(go(pool(json!({"computers": "", "workflow": "Doubler"})), five).1.unwrap_err().contains("name the computers"));
     // A new password shuts the old one out.
     crate::peer::save(true, true, true).unwrap();
     assert!(go(here(json!({"credential": "the other one", "workflow": "Doubler"})), vec![]).1.unwrap_err().contains("password is not right"));
