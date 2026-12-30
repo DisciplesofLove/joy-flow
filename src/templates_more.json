@@ -1,0 +1,5802 @@
+[
+ {
+  "id": "weather-morning",
+  "group": "Everyday",
+  "about": "Each morning, gets the forecast for your place and tells you in one sentence what to expect.",
+  "plan": {
+   "name": "This morning's weather",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 07:00",
+     "params": {
+      "mode": "daily",
+      "time": "07:00"
+     }
+    },
+    {
+     "id": "w",
+     "type": "app.call",
+     "name": "Get the forecast",
+     "params": {
+      "app": "Weather (Open-Meteo)",
+      "op": "Forecast for a place",
+      "values": [
+       {
+        "name": "latitude",
+        "value": "40.71"
+       },
+       {
+        "name": "longitude",
+        "value": "-74.01"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Say it in a sentence",
+     "params": {
+      "prompt": "Say in one short sentence what today's weather will be, from this forecast: {{ $json }}",
+      "into": "answer"
+     },
+     "after": "w"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Today's weather",
+      "body": "{{ $json.answer }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "birthday-reminders",
+  "group": "Everyday",
+  "about": "Each morning, looks through a table of birthdays and reminds you of the ones that are today.",
+  "plan": {
+   "name": "Birthday reminders",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 08:00",
+     "params": {
+      "mode": "daily",
+      "time": "08:00"
+     }
+    },
+    {
+     "id": "d",
+     "type": "data.date",
+     "name": "Today's month and day",
+     "params": {
+      "value": "",
+      "format": "%m-%d",
+      "into": "today"
+     },
+     "after": "t"
+    },
+    {
+     "id": "f",
+     "type": "data.table",
+     "name": "Find today's birthdays",
+     "params": {
+      "table": "Birthdays",
+      "do": "find rows",
+      "field": "day",
+      "equals": "{{ $json.today }}"
+     },
+     "after": "d"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Remind me",
+     "params": {
+      "title": "Birthday today",
+      "body": "It is {{ $json.name }}'s birthday.",
+      "once": false
+     },
+     "after": "f"
+    }
+   ]
+  }
+ },
+ {
+  "id": "drink-water",
+  "group": "Everyday",
+  "about": "Every two hours, a small reminder to drink some water and stand up.",
+  "plan": {
+   "name": "A reminder to drink water",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every 2 hours",
+     "params": {
+      "mode": "every",
+      "every": 2,
+      "unit": "hours"
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Remind me",
+     "params": {
+      "title": "Time for a break",
+      "body": "Drink some water and stand up for a minute.",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "evening-journal",
+  "group": "Everyday",
+  "about": "Each evening, adds today's date to your journal file and opens it for you to write.",
+  "plan": {
+   "name": "Evening journal",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 21:00",
+     "params": {
+      "mode": "daily",
+      "time": "21:00"
+     }
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Start today's entry",
+     "params": {
+      "path": "~/Documents/journal.md",
+      "content": "\n## {{ $now }}\n\n",
+      "how": "add to the end"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Nudge me",
+     "params": {
+      "title": "Journal",
+      "body": "Today's entry is ready in Documents/journal.md.",
+      "once": false
+     },
+     "after": "w"
+    }
+   ]
+  }
+ },
+ {
+  "id": "week-ahead",
+  "group": "Everyday",
+  "about": "On Sunday evening, shows you what is on your Google Calendar for the coming week.",
+  "plan": {
+   "name": "The week ahead",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Sunday at 6 PM",
+     "params": {
+      "mode": "weekly",
+      "time": "18:00",
+      "days": "sun"
+     }
+    },
+    {
+     "id": "c",
+     "type": "app.call",
+     "name": "Read the calendar",
+     "params": {
+      "app": "Google Calendar",
+      "op": "List coming events",
+      "values": [
+       {
+        "name": "calendar_id",
+        "value": "primary"
+       },
+       {
+        "name": "from",
+        "value": "{{ $now }}"
+       },
+       {
+        "name": "most",
+        "value": "25"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "events",
+      "field": "summary"
+     },
+     "after": "c"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "The week ahead",
+      "body": "{{ $json.events.join(' · ') }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "reading-digest",
+  "group": "Everyday",
+  "about": "On Friday afternoon, emails you the week's new posts from a feed you follow.",
+  "plan": {
+   "name": "Friday reading list",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Friday at 4 PM",
+     "params": {
+      "mode": "weekly",
+      "time": "16:00",
+      "days": "fri"
+     }
+    },
+    {
+     "id": "f",
+     "type": "rss.read",
+     "name": "Read the feed",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "only_new": true,
+      "most": 15
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "data.set",
+     "name": "One line each",
+     "params": {
+      "fields": [
+       {
+        "name": "line",
+        "value": "{{ $json.title }}: {{ $json.link }}"
+       }
+      ],
+      "keep": false
+     },
+     "after": "f"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "lines",
+      "field": "line"
+     },
+     "after": "s"
+    },
+    {
+     "id": "m",
+     "type": "email.send",
+     "name": "Email it to me",
+     "params": {
+      "to": "you@example.com",
+      "subject": "This week's reading",
+      "body": "{{ $json.lines.join('\\n') }}"
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "memory-low",
+  "group": "Everyday",
+  "about": "Tells you when the computer is running low on memory, before it slows down.",
+  "plan": {
+   "name": "Warn me when memory is low",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.watch",
+     "name": "Memory runs low",
+     "params": {
+      "what": "memory runs low",
+      "below_mb": 800
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Warn me",
+     "params": {
+      "title": "Memory is low",
+      "body": "Less than 800 MB is free. Close something you are not using.",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "wifi-back",
+  "group": "Everyday",
+  "about": "Tells you when the Wi-Fi drops and when it is back.",
+  "plan": {
+   "name": "Tell me when the Wi-Fi changes",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.watch",
+     "name": "Wi-Fi connects or drops",
+     "params": {
+      "what": "Wi-Fi connects or drops",
+      "only": "either"
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Wi-Fi",
+      "body": "The Wi-Fi changed: {{ $json.event }} {{ $json.name }}",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "quick-task",
+  "group": "Everyday",
+  "about": "A one-box form that puts whatever you type into Todoist as a task for today.",
+  "plan": {
+   "name": "Add a task from a form",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "task",
+      "title": "Add a task",
+      "fields": "task: What needs doing? *",
+      "thanks": "Added."
+     }
+    },
+    {
+     "id": "a",
+     "type": "app.call",
+     "name": "Add it to Todoist",
+     "params": {
+      "app": "Todoist",
+      "op": "Add a task",
+      "values": [
+       {
+        "name": "task",
+        "value": "{{ $json.task }}"
+       },
+       {
+        "name": "due",
+        "value": "today"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "usb-notes-copy",
+  "group": "Everyday",
+  "about": "When a USB drive is plugged in, copies your notes folder onto it.",
+  "plan": {
+   "name": "Copy my notes to a USB drive",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.watch",
+     "name": "A USB drive is plugged in",
+     "params": {
+      "what": "a USB drive is plugged in or removed",
+      "only": "plugged in / connected / started"
+     }
+    },
+    {
+     "id": "c",
+     "type": "file.manage",
+     "name": "Copy the notes",
+     "params": {
+      "how": "copy",
+      "path": "~/Documents/Notes",
+      "to": "{{ $json.path }}/Notes"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Notes copied",
+      "body": "Your notes are on the drive.",
+      "once": false
+     },
+     "after": "c"
+    }
+   ]
+  }
+ },
+ {
+  "id": "sort-downloads",
+  "group": "Files",
+  "about": "When a file lands in Downloads, pictures go to Pictures, videos to Videos, and the rest stays.",
+  "plan": {
+   "name": "Sort my Downloads by kind",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A new file in Downloads",
+     "params": {
+      "folder": "~/Downloads",
+      "pattern": "",
+      "events": "added"
+     }
+    },
+    {
+     "id": "p",
+     "type": "logic.if",
+     "name": "Is it a picture?",
+     "params": {
+      "left": "{{ $json.name }}",
+      "op": "matches",
+      "right": "\\.(jpg|jpeg|png|gif|webp)$"
+     },
+     "after": "t"
+    },
+    {
+     "id": "mp",
+     "type": "file.manage",
+     "name": "Move it to Pictures",
+     "params": {
+      "how": "move",
+      "path": "{{ $json.path }}",
+      "to": "~/Pictures/{{ $json.name }}"
+     },
+     "after": "p.true"
+    },
+    {
+     "id": "v",
+     "type": "logic.if",
+     "name": "Is it a video?",
+     "params": {
+      "left": "{{ $json.name }}",
+      "op": "matches",
+      "right": "\\.(mp4|mov|mkv|webm)$"
+     },
+     "after": "p.false"
+    },
+    {
+     "id": "mv",
+     "type": "file.manage",
+     "name": "Move it to Videos",
+     "params": {
+      "how": "move",
+      "path": "{{ $json.path }}",
+      "to": "~/Videos/{{ $json.name }}"
+     },
+     "after": "v.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "screenshot-tidy",
+  "group": "Files",
+  "about": "Moves new screenshots out of Pictures into their own Screenshots folder.",
+  "plan": {
+   "name": "Keep screenshots in one folder",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A new screenshot",
+     "params": {
+      "folder": "~/Pictures",
+      "pattern": "Screenshot",
+      "events": "added"
+     }
+    },
+    {
+     "id": "m",
+     "type": "file.manage",
+     "name": "Move it",
+     "params": {
+      "how": "move",
+      "path": "{{ $json.path }}",
+      "to": "~/Pictures/Screenshots/{{ $json.name }}"
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "big-files-report",
+  "group": "Files",
+  "about": "Once a week, lists the files in Downloads that are bigger than 500 MB so you can clear them out.",
+  "plan": {
+   "name": "Find the big files in Downloads",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Saturday at 10",
+     "params": {
+      "mode": "weekly",
+      "time": "10:00",
+      "days": "sat"
+     }
+    },
+    {
+     "id": "l",
+     "type": "file.list",
+     "name": "List Downloads",
+     "params": {
+      "folder": "~/Downloads",
+      "deep": true
+     },
+     "after": "t"
+    },
+    {
+     "id": "f",
+     "type": "data.filter",
+     "name": "Bigger than 500 MB",
+     "params": {
+      "left": "{{ $json.size }}",
+      "op": "is greater than",
+      "right": "500000000"
+     },
+     "after": "l"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "names",
+      "field": "name"
+     },
+     "after": "f"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Big files in Downloads",
+      "body": "{{ $json.names.join(', ') }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "nightly-backup",
+  "group": "Files",
+  "about": "Every night, copies your Documents folder to a Backups folder.",
+  "plan": {
+   "name": "Back up Documents every night",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 23:00",
+     "params": {
+      "mode": "daily",
+      "time": "23:00"
+     }
+    },
+    {
+     "id": "c",
+     "type": "file.manage",
+     "name": "Copy Documents",
+     "params": {
+      "how": "copy",
+      "path": "~/Documents",
+      "to": "~/Backups/Documents"
+     },
+     "after": "t"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Note when",
+     "params": {
+      "path": "~/Backups/last-backup.txt",
+      "content": "{{ $now }}\n",
+      "how": "replace"
+     },
+     "after": "c"
+    }
+   ]
+  }
+ },
+ {
+  "id": "share-folder-s3",
+  "group": "Files",
+  "about": "Whatever you drop into a Share folder is uploaded to your storage bucket.",
+  "plan": {
+   "name": "Upload a folder to storage",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A new file to share",
+     "params": {
+      "folder": "~/Documents/Share",
+      "pattern": "",
+      "events": "added"
+     }
+    },
+    {
+     "id": "u",
+     "type": "s3.object",
+     "name": "Upload it",
+     "params": {
+      "do": "upload",
+      "key": "{{ $json.name }}",
+      "file": "{{ $json.path }}"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Uploaded",
+      "body": "{{ $('A new file to share').first().name }} is in the bucket.",
+      "once": false
+     },
+     "after": "u"
+    }
+   ]
+  }
+ },
+ {
+  "id": "inbox-note-summary",
+  "group": "Files",
+  "about": "When you save a text note into an Inbox folder, the AI on this computer writes a short summary beside it.",
+  "plan": {
+   "name": "Summarize notes dropped in a folder",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A new note",
+     "params": {
+      "folder": "~/Documents/Notes/Inbox",
+      "pattern": ".txt",
+      "events": "added"
+     }
+    },
+    {
+     "id": "r",
+     "type": "file.read",
+     "name": "Read it",
+     "params": {
+      "path": "{{ $json.path }}",
+      "as": "text",
+      "into": "text"
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Summarize",
+     "params": {
+      "prompt": "Summarize this note in three short bullet points:\n\n{{ $json.text }}",
+      "into": "answer"
+     },
+     "after": "r"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Save the summary",
+     "params": {
+      "path": "{{ $json.path }}.summary.txt",
+      "content": "{{ $json.answer }}",
+      "how": "replace"
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "csv-into-table",
+  "group": "Files",
+  "about": "Drop a CSV file into an Imports folder and its rows are added to a table.",
+  "plan": {
+   "name": "Bring a CSV file into a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A new CSV file",
+     "params": {
+      "folder": "~/Documents/Imports",
+      "pattern": ".csv",
+      "events": "added"
+     }
+    },
+    {
+     "id": "r",
+     "type": "file.read",
+     "name": "Read it",
+     "params": {
+      "path": "{{ $json.path }}",
+      "as": "text",
+      "into": "text"
+     },
+     "after": "t"
+    },
+    {
+     "id": "c",
+     "type": "data.csv",
+     "name": "Turn it into rows",
+     "params": {
+      "how": "text to items",
+      "field": "text"
+     },
+     "after": "r"
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Add each row",
+     "params": {
+      "table": "Imported",
+      "do": "add a row",
+      "whole": true
+     },
+     "after": "c"
+    },
+    {
+     "id": "s",
+     "type": "data.summary",
+     "name": "Count them",
+     "params": {
+      "field": "id",
+      "how": "count"
+     },
+     "after": "a"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Rows added",
+      "body": "{{ $json.count }} rows were added to the Imported table.",
+      "once": false
+     },
+     "after": "s"
+    }
+   ]
+  }
+ },
+ {
+  "id": "installer-cleanup",
+  "group": "Files",
+  "about": "Once a month, asks whether to delete the installer files left in Downloads, and deletes them if you say yes.",
+  "plan": {
+   "name": "Clear old installers",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Monthly",
+     "params": {
+      "mode": "cron",
+      "cron": "0 10 1 * *"
+     }
+    },
+    {
+     "id": "l",
+     "type": "file.list",
+     "name": "Find installers",
+     "params": {
+      "folder": "~/Downloads",
+      "pattern": ".exe"
+     },
+     "after": "t"
+    },
+    {
+     "id": "q",
+     "type": "logic.approve",
+     "name": "Ask me first",
+     "params": {
+      "title": "Delete these installers?",
+      "message": "{{ $json.name }}"
+     },
+     "after": "l"
+    },
+    {
+     "id": "d",
+     "type": "file.manage",
+     "name": "Delete it",
+     "params": {
+      "how": "delete",
+      "path": "{{ $json.path }}"
+     },
+     "after": "q.approved"
+    }
+   ]
+  }
+ },
+ {
+  "id": "notes-history",
+  "group": "Files",
+  "about": "Each time your notes file changes, saves a copy in git, so every version can be brought back.",
+  "plan": {
+   "name": "Keep every version of my notes",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.watch",
+     "name": "The notes file changes",
+     "params": {
+      "what": "a file's contents change",
+      "path": "~/Documents/Notes/notes.md"
+     }
+    },
+    {
+     "id": "g",
+     "type": "git.run",
+     "name": "Save a version",
+     "params": {
+      "folder": "~/Documents/Notes",
+      "do": "save everything (commit)",
+      "message": "Notes changed {{ $now }}"
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "webhook-to-table",
+  "group": "Web",
+  "about": "A web address of your own: whatever is sent to it is saved as a row in a table.",
+  "plan": {
+   "name": "Save web calls in a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "collect"
+     }
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Save it",
+     "params": {
+      "table": "Collected",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "name",
+        "value": "{{ $json.body.name }}"
+       },
+       {
+        "name": "email",
+        "value": "{{ $json.body.email }}"
+       },
+       {
+        "name": "note",
+        "value": "{{ $json.body.note }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "r",
+     "type": "flow.respond",
+     "name": "Say it was saved",
+     "params": {
+      "status": 200,
+      "body": {
+       "saved": true
+      }
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "page-change",
+  "group": "Web",
+  "about": "Every hour, reads a web page and tells you when its words have changed.",
+  "plan": {
+   "name": "Tell me when a page changes",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every hour",
+     "params": {
+      "mode": "every",
+      "every": 1,
+      "unit": "hours"
+     }
+    },
+    {
+     "id": "p",
+     "type": "web.read",
+     "name": "Read the page",
+     "params": {
+      "url": "https://example.com/news"
+     },
+     "after": "t"
+    },
+    {
+     "id": "m",
+     "type": "data.memory",
+     "name": "What it said last time",
+     "params": {
+      "how": "read",
+      "key": "page_text",
+      "into": "before"
+     },
+     "after": "p"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Changed?",
+     "params": {
+      "left": "{{ $json.text }}",
+      "op": "does not equal",
+      "right": "{{ $json.before }}"
+     },
+     "after": "m"
+    },
+    {
+     "id": "s",
+     "type": "data.memory",
+     "name": "Remember the new words",
+     "params": {
+      "how": "write",
+      "key": "page_text",
+      "value": "{{ $json.text }}"
+     },
+     "after": "i.true"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "The page changed",
+      "body": "{{ $json.title }} has new words.",
+      "once": false
+     },
+     "after": "s"
+    }
+   ]
+  }
+ },
+ {
+  "id": "uptime-many",
+  "group": "Web",
+  "about": "Every ten minutes, checks a list of your websites and warns you about any that fail.",
+  "plan": {
+   "name": "Watch several websites",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every 10 minutes",
+     "params": {
+      "mode": "every",
+      "every": 10,
+      "unit": "minutes"
+     }
+    },
+    {
+     "id": "l",
+     "type": "data.items",
+     "name": "My sites",
+     "params": {
+      "items": [
+       {
+        "url": "https://example.com"
+       },
+       {
+        "url": "https://example.org"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "g",
+     "type": "http.request",
+     "name": "Call each one",
+     "params": {
+      "method": "GET",
+      "url": "{{ $json.url }}",
+      "fail": false,
+      "timeout": 20
+     },
+     "after": "l"
+    },
+    {
+     "id": "f",
+     "type": "data.filter",
+     "name": "Only the ones in trouble",
+     "params": {
+      "left": "{{ $json.status }}",
+      "op": "is at least",
+      "right": "400"
+     },
+     "after": "g"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Warn me",
+     "params": {
+      "title": "A website is in trouble",
+      "body": "It answered {{ $json.status }}.",
+      "once": false
+     },
+     "after": "f"
+    }
+   ]
+  }
+ },
+ {
+  "id": "rss-to-discord",
+  "group": "Web",
+  "about": "Posts every new entry of a feed into a Discord channel.",
+  "plan": {
+   "name": "Feed to Discord",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.rss",
+     "name": "A new entry",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "every": 15
+     }
+    },
+    {
+     "id": "d",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Discord",
+      "op": "Send a message (webhook)",
+      "values": [
+       {
+        "name": "webhook_url",
+        "value": "https://discord.com/api/webhooks/..."
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.title }} {{ $json.link }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "rss-keyword",
+  "group": "Web",
+  "about": "Watches a feed and tells you only about entries that mention a word you care about.",
+  "plan": {
+   "name": "Alert me on a word in a feed",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.rss",
+     "name": "A new entry",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "every": 15
+     }
+    },
+    {
+     "id": "f",
+     "type": "data.filter",
+     "name": "Mentions my word",
+     "params": {
+      "left": "{{ $json.title }} {{ $json.summary }}",
+      "op": "contains",
+      "right": "rust"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "{{ $json.title }}",
+      "body": "{{ $json.link }}",
+      "once": false
+     },
+     "after": "f"
+    }
+   ]
+  }
+ },
+ {
+  "id": "short-link",
+  "group": "Web",
+  "about": "A small form: paste a long link and get a short one back as a notification.",
+  "plan": {
+   "name": "Shorten a link",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "shorten",
+      "title": "Shorten a link",
+      "fields": "url: The long link *",
+      "thanks": "Your short link is on its way."
+     }
+    },
+    {
+     "id": "b",
+     "type": "app.call",
+     "name": "Shorten it",
+     "params": {
+      "app": "Bitly",
+      "op": "Shorten a link",
+      "values": [
+       {
+        "name": "url",
+        "value": "{{ $json.url }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Short link",
+      "body": "{{ $json.link }}",
+      "once": false
+     },
+     "after": "b"
+    }
+   ]
+  }
+ },
+ {
+  "id": "api-to-sheet",
+  "group": "Web",
+  "about": "Each day, reads a number from a web address and adds it with the date to a Google Sheet.",
+  "plan": {
+   "name": "Log a number to a sheet every day",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 09:00",
+     "params": {
+      "mode": "daily",
+      "time": "09:00"
+     }
+    },
+    {
+     "id": "g",
+     "type": "http.request",
+     "name": "Get the number",
+     "params": {
+      "method": "GET",
+      "url": "https://example.com/api/stats"
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Add a row",
+     "params": {
+      "app": "Google Sheets",
+      "op": "Add a row",
+      "values": [
+       {
+        "name": "spreadsheet_id",
+        "value": ""
+       },
+       {
+        "name": "range",
+        "value": "Sheet1!A1"
+       },
+       {
+        "name": "row",
+        "value": "{{ [$now, $json.body.value] }}"
+       }
+      ]
+     },
+     "after": "g"
+    }
+   ]
+  }
+ },
+ {
+  "id": "webhook-relay",
+  "group": "Web",
+  "about": "Takes a web call and passes it on to another address, and tells a Slack channel it happened.",
+  "plan": {
+   "name": "Pass a web call on",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "relay",
+      "respond": "at once"
+     }
+    },
+    {
+     "id": "w",
+     "type": "app.call",
+     "name": "Send it on",
+     "params": {
+      "app": "Webhook (Zapier, Make, n8n, any)",
+      "op": "Send data",
+      "values": [
+       {
+        "name": "webhook_url",
+        "value": "https://example.com/hook"
+       },
+       {
+        "name": "data",
+        "value": "{{ $json.body }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Tell the channel",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#general"
+       },
+       {
+        "name": "text",
+        "value": "A call to /relay was passed on."
+       }
+      ]
+     },
+     "after": "w"
+    }
+   ]
+  }
+ },
+ {
+  "id": "table-api",
+  "group": "Web",
+  "about": "A read-only web address that answers with the rows of one of your tables.",
+  "plan": {
+   "name": "A small API over a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "status",
+      "method": "GET"
+     }
+    },
+    {
+     "id": "f",
+     "type": "data.table",
+     "name": "Read the rows",
+     "params": {
+      "table": "Status",
+      "do": "find rows",
+      "limit": 100
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "rows"
+     },
+     "after": "f"
+    },
+    {
+     "id": "r",
+     "type": "flow.respond",
+     "name": "Answer",
+     "params": {
+      "status": 200,
+      "body": "{{ $json }}"
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "quote-request",
+  "group": "Web",
+  "about": "A request-a-quote form: each request is emailed to you straight away.",
+  "plan": {
+   "name": "Quote request form",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "quote",
+      "title": "Ask for a quote",
+      "fields": "name: Your name *\nemail: Email (email) *\nwhat: What do you need? (long) *",
+      "thanks": "Thank you. We will write back soon."
+     }
+    },
+    {
+     "id": "m",
+     "type": "email.send",
+     "name": "Email it to me",
+     "params": {
+      "to": "you@example.com",
+      "subject": "Quote request from {{ $json.name }}",
+      "body": "{{ $json.what }}\n\nReply to: {{ $json.email }}"
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "headline-log",
+  "group": "Web",
+  "about": "Each day, reads the main headline of a web page and adds it to a file.",
+  "plan": {
+   "name": "Keep a log of a page's headline",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 12:00",
+     "params": {
+      "mode": "daily",
+      "time": "12:00"
+     }
+    },
+    {
+     "id": "g",
+     "type": "http.request",
+     "name": "Get the page",
+     "params": {
+      "method": "GET",
+      "url": "https://example.com",
+      "give": "the whole answer"
+     },
+     "after": "t"
+    },
+    {
+     "id": "x",
+     "type": "html.extract",
+     "name": "Pick the headline",
+     "params": {
+      "field": "body",
+      "selectors": {
+       "headline": "h1"
+      },
+      "text_only": true
+     },
+     "after": "g"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Add it to the log",
+     "params": {
+      "path": "~/Documents/headlines.log",
+      "content": "{{ $now }} {{ $json.headline }}\n",
+      "how": "add to the end"
+     },
+     "after": "x"
+    }
+   ]
+  }
+ },
+ {
+  "id": "youtube-to-discord",
+  "group": "Web",
+  "about": "When a YouTube channel you follow posts a video, puts the link in a Discord channel.",
+  "plan": {
+   "name": "New videos to Discord",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new video",
+     "params": {
+      "app": "YouTube",
+      "op": "List a channel's newest videos",
+      "values": [
+       {
+        "name": "channel_id",
+        "value": ""
+       }
+      ],
+      "every": 30
+     }
+    },
+    {
+     "id": "d",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Discord",
+      "op": "Send a message (webhook)",
+      "values": [
+       {
+        "name": "webhook_url",
+        "value": "https://discord.com/api/webhooks/..."
+       },
+       {
+        "name": "text",
+        "value": "New video: {{ $json.title }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "email-triage",
+  "group": "AI",
+  "about": "Reads each new email, sorts it as urgent, normal or newsletter, and tells you only about the urgent ones.",
+  "plan": {
+   "name": "Sort my email, flag the urgent",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "A new email",
+     "params": {
+      "folder": "INBOX",
+      "every": 5
+     }
+    },
+    {
+     "id": "c",
+     "type": "ai.classify",
+     "name": "How urgent is it?",
+     "params": {
+      "text": "{{ $json.subject }}\n{{ $json.text }}",
+      "labels": "urgent, normal, newsletter"
+     },
+     "after": "t"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Urgent?",
+     "params": {
+      "left": "{{ $json.category }}",
+      "op": "equals",
+      "right": "urgent"
+     },
+     "after": "c"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Urgent email from {{ $json.from }}",
+      "body": "{{ $json.subject }}",
+      "once": false
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "meeting-actions",
+  "group": "AI",
+  "about": "When you save meeting notes into a folder, pulls out the decisions and the actions and saves them beside the notes.",
+  "plan": {
+   "name": "Actions from meeting notes",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "New meeting notes",
+     "params": {
+      "folder": "~/Documents/Meetings",
+      "pattern": ".txt",
+      "events": "added"
+     }
+    },
+    {
+     "id": "r",
+     "type": "file.read",
+     "name": "Read them",
+     "params": {
+      "path": "{{ $json.path }}",
+      "as": "text",
+      "into": "text"
+     },
+     "after": "t"
+    },
+    {
+     "id": "e",
+     "type": "ai.extract",
+     "name": "Find decisions and actions",
+     "params": {
+      "text": "{{ $json.text }}",
+      "fields": "decisions: what was decided, as a list\nactions: who does what by when, as a list",
+      "into": "facts"
+     },
+     "after": "r"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Save them",
+     "params": {
+      "path": "{{ $json.path }}.actions.txt",
+      "content": "Decisions:\n{{ $json.facts.decisions }}\n\nActions:\n{{ $json.facts.actions }}",
+      "how": "replace"
+     },
+     "after": "e"
+    }
+   ]
+  }
+ },
+ {
+  "id": "news-summary",
+  "group": "AI",
+  "about": "Each morning, reads a feed and has the AI on this computer tell you the three things worth knowing.",
+  "plan": {
+   "name": "The news in three lines",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 07:30",
+     "params": {
+      "mode": "daily",
+      "time": "07:30"
+     }
+    },
+    {
+     "id": "f",
+     "type": "rss.read",
+     "name": "Read the feed",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "only_new": false,
+      "most": 20
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put the headlines together",
+     "params": {
+      "into": "titles",
+      "field": "title"
+     },
+     "after": "f"
+    },
+    {
+     "id": "s",
+     "type": "ai.ask",
+     "name": "Pick what matters",
+     "params": {
+      "prompt": "From these headlines, tell me the three things most worth knowing, one short line each:\n{{ $json.titles.join('\\n') }}",
+      "into": "answer"
+     },
+     "after": "a"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "This morning",
+      "body": "{{ $json.answer }}",
+      "once": false
+     },
+     "after": "s"
+    }
+   ]
+  }
+ },
+ {
+  "id": "help-chat",
+  "group": "AI",
+  "about": "A chat page that answers from your own help documents, and checks each message before the AI sees it.",
+  "plan": {
+   "name": "A help chat that knows your documents",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.chat",
+     "name": "A message arrives",
+     "params": {
+      "path": "help",
+      "title": "Help",
+      "hello": "Hello. Ask me about our products.",
+      "reply": "reply"
+     }
+    },
+    {
+     "id": "g",
+     "type": "ai.guard",
+     "name": "Check it first",
+     "params": {
+      "text": "{{ $json.message }}"
+     },
+     "after": "t"
+    },
+    {
+     "id": "d",
+     "type": "ai.docs",
+     "name": "Answer from the documents",
+     "params": {
+      "query": "{{ $json.message }}",
+      "folders": [
+       "~/Documents/Help"
+      ],
+      "answer": true
+     },
+     "after": "g"
+    },
+    {
+     "id": "r",
+     "type": "data.set",
+     "name": "The reply",
+     "params": {
+      "fields": [
+       {
+        "name": "reply",
+        "value": "{{ $json.answer }}"
+       }
+      ],
+      "keep": false
+     },
+     "after": "d"
+    },
+    {
+     "id": "n",
+     "type": "data.set",
+     "name": "Say why not",
+     "params": {
+      "fields": [
+       {
+        "name": "reply",
+        "value": "I can't take that message as it is: it holds {{ $json.guard.why }}."
+       },
+       {
+        "name": "remember",
+        "value": "{{ false }}"
+       }
+      ],
+      "keep": false
+     },
+     "after": "g.blocked"
+    }
+   ]
+  }
+ },
+ {
+  "id": "translate-folder",
+  "group": "AI",
+  "about": "Drop a text file into a folder and a Spanish translation appears beside it.",
+  "plan": {
+   "name": "Translate files dropped in a folder",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A file to translate",
+     "params": {
+      "folder": "~/Documents/Translate",
+      "pattern": ".txt",
+      "events": "added"
+     }
+    },
+    {
+     "id": "r",
+     "type": "file.read",
+     "name": "Read it",
+     "params": {
+      "path": "{{ $json.path }}",
+      "as": "text",
+      "into": "text"
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Translate",
+     "params": {
+      "prompt": "Translate this into Spanish. Give only the translation.\n\n{{ $json.text }}",
+      "into": "answer",
+      "max_tokens": 4000
+     },
+     "after": "r"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Save it",
+     "params": {
+      "path": "{{ $json.path }}.es.txt",
+      "content": "{{ $json.answer }}",
+      "how": "replace"
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "review-sentiment",
+  "group": "AI",
+  "about": "Takes reviews sent to a web address, marks each as positive, neutral or negative, and keeps them in a table.",
+  "plan": {
+   "name": "Sort reviews by feeling",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "review"
+     }
+    },
+    {
+     "id": "c",
+     "type": "ai.classify",
+     "name": "How do they feel?",
+     "params": {
+      "text": "{{ $json.body.text }}",
+      "labels": "positive, neutral, negative"
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Keep it",
+     "params": {
+      "table": "Reviews",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "text",
+        "value": "{{ $json.body.text }}"
+       },
+       {
+        "name": "feeling",
+        "value": "{{ $json.category }}"
+       },
+       {
+        "name": "why",
+        "value": "{{ $json.reason }}"
+       }
+      ]
+     },
+     "after": "c"
+    }
+   ]
+  }
+ },
+ {
+  "id": "invoice-facts",
+  "group": "AI",
+  "about": "Reads invoices saved as text into a folder and writes vendor, total and due date into a table.",
+  "plan": {
+   "name": "Pull the facts out of invoices",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.files",
+     "name": "A new invoice",
+     "params": {
+      "folder": "~/Documents/Invoices",
+      "pattern": ".txt",
+      "events": "added"
+     }
+    },
+    {
+     "id": "r",
+     "type": "file.read",
+     "name": "Read it",
+     "params": {
+      "path": "{{ $json.path }}",
+      "as": "text",
+      "into": "text"
+     },
+     "after": "t"
+    },
+    {
+     "id": "e",
+     "type": "ai.extract",
+     "name": "Find the facts",
+     "params": {
+      "text": "{{ $json.text }}",
+      "fields": "vendor: who sent the invoice\ntotal: the amount to pay, as a number\ndue: the date it is due",
+      "into": "facts"
+     },
+     "after": "r"
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Add it to Invoices",
+     "params": {
+      "table": "Invoices",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "vendor",
+        "value": "{{ $json.facts.vendor }}"
+       },
+       {
+        "name": "total",
+        "value": "{{ $json.facts.total }}"
+       },
+       {
+        "name": "due",
+        "value": "{{ $json.facts.due }}"
+       },
+       {
+        "name": "status",
+        "value": "unpaid"
+       }
+      ]
+     },
+     "after": "e"
+    }
+   ]
+  }
+ },
+ {
+  "id": "answer-and-check",
+  "group": "AI",
+  "about": "Answers a question from a form with the local AI, has the AI mark its own answer, and flags weak answers for a person.",
+  "plan": {
+   "name": "Answer, then check the answer",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "ask",
+      "title": "Ask a question",
+      "fields": "question: Your question (long) *",
+      "thanks": "Thank you. An answer is being written."
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Answer",
+     "params": {
+      "prompt": "{{ $json.question }}",
+      "into": "answer"
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "ai.score",
+     "name": "Mark the answer",
+     "params": {
+      "text": "{{ $json.answer }}",
+      "question": "{{ $json.question }}",
+      "least": 4
+     },
+     "after": "a"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Keep good answers",
+     "params": {
+      "path": "~/Documents/answers.log",
+      "content": "Q: {{ $json.question }}\nA: {{ $json.answer }}\n\n",
+      "how": "add to the end"
+     },
+     "after": "s"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "A person should look",
+     "params": {
+      "title": "A weak answer",
+      "body": "{{ $json.question }} ({{ $json.score_reason }})",
+      "once": false
+     },
+     "after": "s.low"
+    }
+   ]
+  }
+ },
+ {
+  "id": "research-brief",
+  "group": "AI",
+  "about": "Give a topic in a form; the AI agent reads the web and saves a short brief as a file.",
+  "plan": {
+   "name": "Research a topic and save a brief",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "research",
+      "title": "What should I look into?",
+      "fields": "topic: The topic *",
+      "thanks": "Working on it. The brief will be in Documents/Research."
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.agent",
+     "name": "Research it",
+     "params": {
+      "task": "Research this topic on the web and write a brief of about 300 words with the sources you used: {{ $json.topic }}",
+      "web": true,
+      "max_rounds": 8,
+      "into": "answer"
+     },
+     "after": "t"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Save the brief",
+     "params": {
+      "path": "~/Documents/Research/{{ $json.topic }}.md",
+      "content": "{{ $json.answer }}",
+      "how": "replace"
+     },
+     "after": "a"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Brief ready",
+      "body": "{{ $json.topic }}",
+      "once": false
+     },
+     "after": "w"
+    }
+   ]
+  }
+ },
+ {
+  "id": "polite-rewrite",
+  "group": "AI",
+  "about": "A chat page that rewrites whatever you type so it is polite and clear.",
+  "plan": {
+   "name": "A chat that rewrites politely",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.chat",
+     "name": "A message arrives",
+     "params": {
+      "path": "polite",
+      "title": "Say it politely",
+      "hello": "Type what you want to say and I will make it polite.",
+      "reply": "reply",
+      "turns": 0
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Rewrite",
+     "params": {
+      "prompt": "{{ $json.message }}",
+      "system": "Rewrite the user's message so it is polite, clear and short. Give only the rewritten message.",
+      "into": "reply"
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "ask-my-documents",
+  "group": "AI",
+  "about": "A form that answers a question from the documents in a folder, and names the passages it used.",
+  "plan": {
+   "name": "Ask my documents",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "ask-docs",
+      "title": "Ask my documents",
+      "fields": "question: Your question *",
+      "thanks": "Looking it up."
+     }
+    },
+    {
+     "id": "d",
+     "type": "ai.docs",
+     "name": "Find and answer",
+     "params": {
+      "query": "{{ $json.question }}",
+      "folders": [
+       "~/Documents"
+      ],
+      "answer": true
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "{{ $json.question }}",
+      "body": "{{ $json.answer }}",
+      "once": false
+     },
+     "after": "d"
+    }
+   ]
+  }
+ },
+ {
+  "id": "commit-message",
+  "group": "AI",
+  "about": "Looks at what changed in a project and has the AI suggest a commit message.",
+  "plan": {
+   "name": "Suggest a commit message",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.manual",
+     "name": "Run by hand",
+     "params": {}
+    },
+    {
+     "id": "g",
+     "type": "git.run",
+     "name": "What changed",
+     "params": {
+      "folder": "~/Projects/my-repo",
+      "do": "what changed"
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Write the message",
+     "params": {
+      "prompt": "Write a one-line commit message for these changes:\n{{ $json.stdout }}",
+      "into": "answer"
+     },
+     "after": "g"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Commit message",
+      "body": "{{ $json.answer }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "safe-ai-address",
+  "group": "AI",
+  "about": "A web address for the AI on this computer that hides private data and keys before the model sees the text.",
+  "plan": {
+   "name": "An AI address that hides private data",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "ask-ai"
+     }
+    },
+    {
+     "id": "g",
+     "type": "ai.guard",
+     "name": "Hide what is private",
+     "params": {
+      "text": "{{ $json.body.text }}",
+      "then": "hide it and carry on",
+      "into": "clean",
+      "injection": false
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Answer",
+     "params": {
+      "prompt": "{{ $json.clean }}",
+      "into": "answer"
+     },
+     "after": "g"
+    },
+    {
+     "id": "r",
+     "type": "flow.respond",
+     "name": "Answer the caller",
+     "params": {
+      "status": 200,
+      "body": {
+       "answer": "{{ $json.answer }}"
+      }
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "plan-my-day",
+  "group": "AI",
+  "about": "Each morning, A.T.O.M in JoyCreate looks at your calendar and suggests a plan for the day.",
+  "plan": {
+   "name": "A.T.O.M plans my day",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 08:00",
+     "params": {
+      "mode": "daily",
+      "time": "08:00"
+     }
+    },
+    {
+     "id": "c",
+     "type": "joy.tool",
+     "name": "Read my calendar",
+     "params": {
+      "tool": "calendar_upcoming",
+      "args": {
+       "days": 1
+      },
+      "into": "result"
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "ai.atom",
+     "name": "Ask A.T.O.M",
+     "params": {
+      "request": "Suggest a short plan for my day from these events: {{ $json.result }}",
+      "into": "answer"
+     },
+     "after": "c"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Today's plan",
+      "body": "{{ $json.answer }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "email-log",
+  "group": "Email",
+  "about": "Keeps a table of every email that arrives: who, what and when.",
+  "plan": {
+   "name": "Log incoming email in a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "A new email",
+     "params": {
+      "folder": "INBOX",
+      "every": 5
+     }
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Add it",
+     "params": {
+      "table": "Email log",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "sender",
+        "value": "{{ $json.from }}"
+       },
+       {
+        "name": "subject",
+        "value": "{{ $json.subject }}"
+       },
+       {
+        "name": "date",
+        "value": "{{ $json.date }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "email-keyword",
+  "group": "Email",
+  "about": "Tells you when an email arrives that mentions a word, such as invoice.",
+  "plan": {
+   "name": "Alert me on a word in an email",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "A new email with the word",
+     "params": {
+      "folder": "INBOX",
+      "containing": "invoice",
+      "every": 5
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Email from {{ $json.from }}",
+      "body": "{{ $json.subject }}",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "unread-digest",
+  "group": "Email",
+  "about": "At five each afternoon, shows you the subjects of the emails you have not read.",
+  "plan": {
+   "name": "Afternoon list of unread email",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 17:00",
+     "params": {
+      "mode": "daily",
+      "time": "17:00"
+     }
+    },
+    {
+     "id": "r",
+     "type": "email.read",
+     "name": "Read the unread",
+     "params": {
+      "folder": "INBOX",
+      "which": "unread",
+      "most": 20
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "subjects",
+      "field": "subject"
+     },
+     "after": "r"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Unread email",
+      "body": "{{ $json.subjects.join(' · ') }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "away-reply",
+  "group": "Email",
+  "about": "While you are away, answers each sender once to say when you are back.",
+  "plan": {
+   "name": "Reply once while I am away",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "A new email",
+     "params": {
+      "folder": "INBOX",
+      "every": 10
+     }
+    },
+    {
+     "id": "d",
+     "type": "data.dedupe",
+     "name": "Only once per sender",
+     "params": {
+      "field": "from",
+      "remember": true
+     },
+     "after": "t"
+    },
+    {
+     "id": "m",
+     "type": "email.send",
+     "name": "Send the reply",
+     "params": {
+      "to": "{{ $json.from }}",
+      "subject": "Re: {{ $json.subject }}",
+      "body": "Thank you for your email. I am away until Monday and will answer then."
+     },
+     "after": "d"
+    }
+   ]
+  }
+ },
+ {
+  "id": "email-summary",
+  "group": "AI",
+  "about": "Has the AI on this computer tell you in one sentence what each new email is about.",
+  "plan": {
+   "name": "One-line summary of each email",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "A new email",
+     "params": {
+      "folder": "INBOX",
+      "every": 5
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Summarize",
+     "params": {
+      "prompt": "In one sentence, what is this email about and what does it want from me?\n\nSubject: {{ $json.subject }}\n{{ $json.text }}",
+      "into": "answer"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "{{ $json.from }}",
+      "body": "{{ $json.answer }}",
+      "once": false
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "gmail-to-slack",
+  "group": "Email",
+  "about": "Posts your important unread Gmail into a Slack channel.",
+  "plan": {
+   "name": "Important Gmail to Slack",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new important email",
+     "params": {
+      "app": "Gmail",
+      "op": "List messages",
+      "values": [
+       {
+        "name": "search",
+        "value": "is:unread is:important"
+       },
+       {
+        "name": "most",
+        "value": "10"
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#inbox"
+       },
+       {
+        "name": "text",
+        "value": "New important email: {{ $json.snippet }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "welcome-email",
+  "group": "Email",
+  "about": "A sign-up form that sends a welcome email and keeps the address in a table.",
+  "plan": {
+   "name": "Sign-up form with a welcome email",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "join",
+      "title": "Join us",
+      "fields": "name: Your name *\nemail: Email (email) *",
+      "thanks": "Welcome! Look for an email from us."
+     }
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Keep the address",
+     "params": {
+      "table": "Members",
+      "do": "add or change",
+      "field": "email",
+      "equals": "{{ $json.email }}",
+      "fields": [
+       {
+        "name": "email",
+        "value": "{{ $json.email }}"
+       },
+       {
+        "name": "name",
+        "value": "{{ $json.name }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "m",
+     "type": "email.send",
+     "name": "Welcome them",
+     "params": {
+      "to": "{{ $json.email }}",
+      "subject": "Welcome, {{ $json.name }}",
+      "body": "Thank you for joining. We are glad you are here."
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "lead-to-hubspot",
+  "group": "Sales",
+  "about": "A lead form: each lead becomes a HubSpot contact and your team hears about it in Slack.",
+  "plan": {
+   "name": "Lead form to HubSpot",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "lead",
+      "title": "Talk to us",
+      "fields": "first_name: First name *\nlast_name: Last name *\nemail: Email (email) *",
+      "thanks": "Thank you. We will be in touch."
+     }
+    },
+    {
+     "id": "h",
+     "type": "app.call",
+     "name": "Add the contact",
+     "params": {
+      "app": "HubSpot",
+      "op": "Add a contact",
+      "values": [
+       {
+        "name": "email",
+        "value": "{{ $json.email }}"
+       },
+       {
+        "name": "first_name",
+        "value": "{{ $json.first_name }}"
+       },
+       {
+        "name": "last_name",
+        "value": "{{ $json.last_name }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Tell the team",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#sales"
+       },
+       {
+        "name": "text",
+        "value": "New lead: {{ $('The form').first().first_name }} {{ $('The form').first().last_name }}"
+       }
+      ]
+     },
+     "after": "h"
+    }
+   ]
+  }
+ },
+ {
+  "id": "lead-to-pipedrive",
+  "group": "Sales",
+  "about": "A lead form: each lead becomes a person and a deal in Pipedrive.",
+  "plan": {
+   "name": "Lead form to Pipedrive",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "deal",
+      "title": "Tell us what you need",
+      "fields": "name: Your name *\nemail: Email (email) *\nneed: What do you need? (long)",
+      "thanks": "Thank you."
+     }
+    },
+    {
+     "id": "p",
+     "type": "app.call",
+     "name": "Add the person",
+     "params": {
+      "app": "Pipedrive",
+      "op": "Add a person",
+      "values": [
+       {
+        "name": "name",
+        "value": "{{ $json.name }}"
+       },
+       {
+        "name": "email",
+        "value": "{{ $json.email }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "d",
+     "type": "app.call",
+     "name": "Open a deal",
+     "params": {
+      "app": "Pipedrive",
+      "op": "Add a deal",
+      "values": [
+       {
+        "name": "title",
+        "value": "{{ $('The form').first().name }}: {{ $('The form').first().need }}"
+       },
+       {
+        "name": "value",
+        "value": ""
+       }
+      ]
+     },
+     "after": "p"
+    }
+   ]
+  }
+ },
+ {
+  "id": "payment-alert",
+  "group": "Sales",
+  "about": "Tells you the moment a new Stripe payment comes in.",
+  "plan": {
+   "name": "Tell me about each Stripe payment",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new payment",
+     "params": {
+      "app": "Stripe",
+      "op": "List recent payments",
+      "values": [
+       {
+        "name": "most",
+        "value": "10"
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Payment received",
+      "body": "{{ $json.amount / 100 }} {{ $json.currency }}",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "shopify-order-slack",
+  "group": "Sales",
+  "about": "Posts every new Shopify order into a Slack channel.",
+  "plan": {
+   "name": "Shopify orders to Slack",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new order",
+     "params": {
+      "app": "Shopify",
+      "op": "List recent orders",
+      "values": [
+       {
+        "name": "shop",
+        "value": ""
+       },
+       {
+        "name": "most",
+        "value": "20"
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#orders"
+       },
+       {
+        "name": "text",
+        "value": "Order {{ $json.name }}: {{ $json.total_price }} {{ $json.currency }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "meeting-booked",
+  "group": "Sales",
+  "about": "Tells you when someone books a meeting with you on Calendly.",
+  "plan": {
+   "name": "Tell me when a meeting is booked",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A meeting is booked",
+     "params": {
+      "app": "Calendly",
+      "op": "List coming meetings",
+      "values": [
+       {
+        "name": "user_uri",
+        "value": ""
+       },
+       {
+        "name": "from",
+        "value": "{{ $now }}"
+       },
+       {
+        "name": "most",
+        "value": "20"
+       }
+      ],
+      "every": 15
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Meeting booked",
+      "body": "{{ $json.name }} at {{ $json.start_time }}",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "follow-up-later",
+  "group": "Sales",
+  "about": "When someone asks for information, sends it now and follows up by email three days later.",
+  "plan": {
+   "name": "Follow up after three days",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "info",
+      "title": "Get our price list",
+      "fields": "name: Your name *\nemail: Email (email) *",
+      "thanks": "It is on its way."
+     }
+    },
+    {
+     "id": "m",
+     "type": "email.send",
+     "name": "Send the price list",
+     "params": {
+      "to": "{{ $json.email }}",
+      "subject": "Our price list",
+      "body": "Hello {{ $json.name }}, here is the price list you asked for."
+     },
+     "after": "t"
+    },
+    {
+     "id": "w",
+     "type": "logic.wait",
+     "name": "Wait three days",
+     "params": {
+      "seconds": 3,
+      "unit": "days"
+     },
+     "after": "m"
+    },
+    {
+     "id": "f",
+     "type": "email.send",
+     "name": "Follow up",
+     "params": {
+      "to": "{{ $('The form').first().email }}",
+      "subject": "Any questions?",
+      "body": "Hello {{ $('The form').first().name }}, did the price list answer your questions?"
+     },
+     "after": "w"
+    }
+   ]
+  }
+ },
+ {
+  "id": "big-deal-approval",
+  "group": "Sales",
+  "about": "A deal over 5,000 waits for your approval before the team is told to go ahead.",
+  "plan": {
+   "name": "Approve big deals first",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "deal"
+     }
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Over 5,000?",
+     "params": {
+      "left": "{{ $json.body.amount }}",
+      "op": "is greater than",
+      "right": "5000"
+     },
+     "after": "t"
+    },
+    {
+     "id": "q",
+     "type": "logic.approve",
+     "name": "Ask me",
+     "params": {
+      "title": "Approve this deal?",
+      "message": "{{ $json.body.customer }}: {{ $json.body.amount }}"
+     },
+     "after": "i.true"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Tell the team",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#sales"
+       },
+       {
+        "name": "text",
+        "value": "Go ahead with the deal."
+       }
+      ]
+     },
+     "after": [
+      "q.approved",
+      "i.false"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "id": "typeform-to-sheet",
+  "group": "Sales",
+  "about": "Adds every new Typeform response to a Google Sheet.",
+  "plan": {
+   "name": "Typeform answers to a sheet",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new response",
+     "params": {
+      "app": "Typeform",
+      "op": "List responses",
+      "values": [
+       {
+        "name": "form_id",
+        "value": ""
+       },
+       {
+        "name": "most",
+        "value": "25"
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Add a row",
+     "params": {
+      "app": "Google Sheets",
+      "op": "Add a row",
+      "values": [
+       {
+        "name": "spreadsheet_id",
+        "value": ""
+       },
+       {
+        "name": "range",
+        "value": "Sheet1!A1"
+       },
+       {
+        "name": "row",
+        "value": "{{ [$json.submitted_at, $json.response_id] }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "orders-table",
+  "group": "Sales",
+  "about": "Keeps a table on this computer of every WooCommerce order.",
+  "plan": {
+   "name": "WooCommerce orders in a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new order",
+     "params": {
+      "app": "WooCommerce",
+      "op": "List recent orders",
+      "values": [
+       {
+        "name": "site",
+        "value": "https://shop.example.com"
+       },
+       {
+        "name": "most",
+        "value": "20"
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Add or update it",
+     "params": {
+      "table": "Orders",
+      "do": "add or change",
+      "field": "order",
+      "equals": "{{ $json.id }}",
+      "fields": [
+       {
+        "name": "order",
+        "value": "{{ $json.id }}"
+       },
+       {
+        "name": "total",
+        "value": "{{ $json.total }}"
+       },
+       {
+        "name": "status",
+        "value": "{{ $json.status }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "hot-lead",
+  "group": "Sales",
+  "about": "Reads what each lead wrote, sorts leads as hot, warm or cold, and tells you about the hot ones at once.",
+  "plan": {
+   "name": "Spot the hot leads",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "enquiry",
+      "title": "How can we help?",
+      "fields": "name: Your name *\nemail: Email (email) *\nmessage: Your message (long) *",
+      "thanks": "Thank you."
+     }
+    },
+    {
+     "id": "c",
+     "type": "ai.classify",
+     "name": "How keen are they?",
+     "params": {
+      "text": "{{ $json.message }}",
+      "labels": "hot, warm, cold",
+      "hint": "Hot means they want to buy soon or ask for a price or a call."
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Keep the lead",
+     "params": {
+      "table": "Leads",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "name",
+        "value": "{{ $json.name }}"
+       },
+       {
+        "name": "email",
+        "value": "{{ $json.email }}"
+       },
+       {
+        "name": "heat",
+        "value": "{{ $json.category }}"
+       }
+      ]
+     },
+     "after": "c"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Hot?",
+     "params": {
+      "left": "{{ $json.heat }}",
+      "op": "equals",
+      "right": "hot"
+     },
+     "after": "a"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me now",
+     "params": {
+      "title": "Hot lead",
+      "body": "{{ $json.name }} ({{ $json.email }})",
+      "once": false
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "support-form",
+  "group": "Support",
+  "about": "A support form that opens a Zendesk ticket for each request.",
+  "plan": {
+   "name": "Support form to Zendesk",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "support",
+      "title": "Get help",
+      "fields": "email: Your email (email) *\nsubject: Subject *\nmessage: What is wrong? (long) *",
+      "thanks": "Thank you. We have your request."
+     }
+    },
+    {
+     "id": "z",
+     "type": "app.call",
+     "name": "Open a ticket",
+     "params": {
+      "app": "Zendesk",
+      "op": "Open a ticket",
+      "values": [
+       {
+        "name": "subdomain",
+        "value": ""
+       },
+       {
+        "name": "subject",
+        "value": "{{ $json.subject }}"
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.message }}\n\nFrom: {{ $json.email }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "ticket-triage",
+  "group": "Support",
+  "about": "Reads each new Zendesk ticket, sorts it as billing, bug or how-to, and posts it in the right Slack channel.",
+  "plan": {
+   "name": "Send tickets to the right team",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new ticket",
+     "params": {
+      "app": "Zendesk",
+      "op": "List open tickets",
+      "values": [
+       {
+        "name": "subdomain",
+        "value": ""
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "c",
+     "type": "ai.classify",
+     "name": "What is it about?",
+     "params": {
+      "text": "{{ $json.subject }}\n{{ $json.description }}",
+      "labels": "billing, bug, how-to"
+     },
+     "after": "t"
+    },
+    {
+     "id": "w",
+     "type": "logic.switch",
+     "name": "Which team?",
+     "params": {
+      "value": "{{ $json.category }}",
+      "case1": "billing",
+      "case2": "bug"
+     },
+     "after": "c"
+    },
+    {
+     "id": "b",
+     "type": "app.call",
+     "name": "Tell billing",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#billing"
+       },
+       {
+        "name": "text",
+        "value": "Ticket: {{ $json.subject }}"
+       }
+      ]
+     },
+     "after": "w.case1"
+    },
+    {
+     "id": "g",
+     "type": "app.call",
+     "name": "Tell engineering",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#bugs"
+       },
+       {
+        "name": "text",
+        "value": "Ticket: {{ $json.subject }}"
+       }
+      ]
+     },
+     "after": "w.case2"
+    },
+    {
+     "id": "h",
+     "type": "app.call",
+     "name": "Tell support",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#support"
+       },
+       {
+        "name": "text",
+        "value": "Ticket: {{ $json.subject }}"
+       }
+      ]
+     },
+     "after": "w.else"
+    }
+   ]
+  }
+ },
+ {
+  "id": "urgent-text",
+  "group": "Support",
+  "about": "When your help desk calls this address with an urgent ticket, the person on call gets a text.",
+  "plan": {
+   "name": "Text me about urgent tickets",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "ticket"
+     }
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Urgent?",
+     "params": {
+      "left": "{{ $json.body.priority }}",
+      "op": "equals",
+      "right": "urgent"
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Send the text",
+     "params": {
+      "app": "Telnyx",
+      "op": "Send a text",
+      "values": [
+       {
+        "name": "from",
+        "value": "+1..."
+       },
+       {
+        "name": "to",
+        "value": "+1..."
+       },
+       {
+        "name": "text",
+        "value": "Urgent ticket: {{ $json.body.subject }}"
+       }
+      ]
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "errors-to-linear",
+  "group": "Support",
+  "about": "Turns each new Sentry error into a Linear issue for the team.",
+  "plan": {
+   "name": "Sentry errors to Linear",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new error",
+     "params": {
+      "app": "Sentry",
+      "op": "List a project's open issues",
+      "values": [
+       {
+        "name": "organization",
+        "value": ""
+       },
+       {
+        "name": "project",
+        "value": ""
+       }
+      ],
+      "every": 10
+     }
+    },
+    {
+     "id": "l",
+     "type": "app.call",
+     "name": "Make an issue",
+     "params": {
+      "app": "Linear",
+      "op": "Make an issue",
+      "values": [
+       {
+        "name": "team_id",
+        "value": ""
+       },
+       {
+        "name": "title",
+        "value": "{{ $json.title }}"
+       },
+       {
+        "name": "details",
+        "value": "{{ $json.permalink }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "feedback-form",
+  "group": "Support",
+  "about": "A feedback form: every answer is kept in a table, and a low rating is shown to you at once.",
+  "plan": {
+   "name": "Feedback form with a low-rating alert",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "feedback",
+      "title": "How did we do?",
+      "fields": "rating: Rating (pick: 5, 4, 3, 2, 1) *\ncomment: Anything to add? (long)",
+      "thanks": "Thank you for telling us."
+     }
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Keep it",
+     "params": {
+      "table": "Feedback",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "rating",
+        "value": "{{ $json.rating }}"
+       },
+       {
+        "name": "comment",
+        "value": "{{ $json.comment }}"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Low?",
+     "params": {
+      "left": "{{ $json.rating }}",
+      "op": "is at most",
+      "right": "2"
+     },
+     "after": "a"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Low rating: {{ $json.rating }}",
+      "body": "{{ $json.comment }}",
+      "once": false
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "monitor-down",
+  "group": "Support",
+  "about": "Checks your UptimeRobot monitors and sends a phone notification when one is down.",
+  "plan": {
+   "name": "Phone alert when a monitor is down",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every 5 minutes",
+     "params": {
+      "mode": "every",
+      "every": 5,
+      "unit": "minutes"
+     }
+    },
+    {
+     "id": "u",
+     "type": "app.call",
+     "name": "Read the monitors",
+     "params": {
+      "app": "UptimeRobot",
+      "op": "List monitors",
+      "values": []
+     },
+     "after": "t"
+    },
+    {
+     "id": "f",
+     "type": "data.filter",
+     "name": "Only the ones that are down",
+     "params": {
+      "left": "{{ $json.status }}",
+      "op": "equals",
+      "right": "9"
+     },
+     "after": "u"
+    },
+    {
+     "id": "n",
+     "type": "app.call",
+     "name": "Notify my phone",
+     "params": {
+      "app": "ntfy",
+      "op": "Publish a notification",
+      "values": [
+       {
+        "name": "server",
+        "value": "https://ntfy.sh"
+       },
+       {
+        "name": "topic",
+        "value": "my-topic"
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.friendly_name }} is down"
+       }
+      ]
+     },
+     "after": "f"
+    }
+   ]
+  }
+ },
+ {
+  "id": "rss-to-mastodon",
+  "group": "Marketing",
+  "about": "Posts each new entry of your blog's feed to Mastodon.",
+  "plan": {
+   "name": "Blog posts to Mastodon",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.rss",
+     "name": "A new post",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "every": 30
+     }
+    },
+    {
+     "id": "m",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Mastodon",
+      "op": "Post a status",
+      "values": [
+       {
+        "name": "instance",
+        "value": "https://mastodon.social"
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.title }} {{ $json.link }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "blog-to-linkedin",
+  "group": "Marketing",
+  "about": "Drafts a LinkedIn post for each new blog post and publishes it only after you approve the words.",
+  "plan": {
+   "name": "Blog posts to LinkedIn, with approval",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.rss",
+     "name": "A new post",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "every": 30
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Draft the post",
+     "params": {
+      "prompt": "Write a LinkedIn post of at most 80 words about this article. End with the link.\nTitle: {{ $json.title }}\nSummary: {{ $json.summary }}\nLink: {{ $json.link }}",
+      "into": "answer"
+     },
+     "after": "t"
+    },
+    {
+     "id": "q",
+     "type": "logic.approve",
+     "name": "Let me read it",
+     "params": {
+      "title": "Post this on LinkedIn?",
+      "message": "{{ $json.answer }}"
+     },
+     "after": "a"
+    },
+    {
+     "id": "l",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "LinkedIn",
+      "op": "Post as yourself",
+      "values": [
+       {
+        "name": "person_id",
+        "value": ""
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.answer }}"
+       }
+      ]
+     },
+     "after": "q.approved"
+    }
+   ]
+  }
+ },
+ {
+  "id": "post-from-form",
+  "group": "Marketing",
+  "about": "A form for posting to X. The words are checked for keys and private data before anything is posted.",
+  "plan": {
+   "name": "Post to X from a form, checked first",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "post",
+      "title": "Post to X",
+      "fields": "message: What to post (long) *",
+      "thanks": "Checked and posted."
+     }
+    },
+    {
+     "id": "g",
+     "type": "ai.guard",
+     "name": "Check it",
+     "params": {
+      "text": "{{ $json.message }}",
+      "injection": false,
+      "max_chars": 280
+     },
+     "after": "t"
+    },
+    {
+     "id": "x",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "X (Twitter)",
+      "op": "Post",
+      "values": [
+       {
+        "name": "text",
+        "value": "{{ $json.message }}"
+       }
+      ]
+     },
+     "after": "g"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me why not",
+     "params": {
+      "title": "Not posted",
+      "body": "The post holds {{ $json.guard.why }}.",
+      "once": false
+     },
+     "after": "g.blocked"
+    }
+   ]
+  }
+ },
+ {
+  "id": "newsletter-signup",
+  "group": "Marketing",
+  "about": "A newsletter sign-up form that adds each address to your Mailchimp list.",
+  "plan": {
+   "name": "Newsletter sign-up to Mailchimp",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "newsletter",
+      "title": "Get our newsletter",
+      "fields": "email: Email (email) *",
+      "thanks": "You are on the list."
+     }
+    },
+    {
+     "id": "m",
+     "type": "app.call",
+     "name": "Add the subscriber",
+     "params": {
+      "app": "Mailchimp",
+      "op": "Add a subscriber",
+      "values": [
+       {
+        "name": "data_center",
+        "value": "us1"
+       },
+       {
+        "name": "list_id",
+        "value": ""
+       },
+       {
+        "name": "email",
+        "value": "{{ $json.email }}"
+       },
+       {
+        "name": "status",
+        "value": "subscribed"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "idea-to-draft",
+  "group": "Marketing",
+  "about": "Type an idea into a form; the AI writes a first draft and saves it as a WordPress draft.",
+  "plan": {
+   "name": "Turn an idea into a blog draft",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "idea",
+      "title": "A blog idea",
+      "fields": "title: Working title *\nidea: The idea (long) *",
+      "thanks": "A draft is being written."
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Write the draft",
+     "params": {
+      "prompt": "Write a blog post of about 400 words.\nTitle: {{ $json.title }}\nIdea: {{ $json.idea }}",
+      "into": "text",
+      "max_tokens": 2000
+     },
+     "after": "t"
+    },
+    {
+     "id": "w",
+     "type": "app.call",
+     "name": "Save as a draft",
+     "params": {
+      "app": "WordPress",
+      "op": "Write a post (draft)",
+      "values": [
+       {
+        "name": "site",
+        "value": "https://example.com"
+       },
+       {
+        "name": "title",
+        "value": "{{ $json.title }}"
+       },
+       {
+        "name": "content",
+        "value": "{{ $json.text }}"
+       }
+      ]
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "content-ideas",
+  "group": "Marketing",
+  "about": "Each Monday, the AI suggests five things to write about and saves them as a page in Notion.",
+  "plan": {
+   "name": "Weekly content ideas in Notion",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Monday at 9",
+     "params": {
+      "mode": "weekly",
+      "time": "09:00",
+      "days": "mon"
+     }
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Think of five",
+     "params": {
+      "prompt": "Suggest five blog post ideas for a small business that makes workflow software. One line each.",
+      "into": "answer",
+      "temperature": 0.8
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "app.call",
+     "name": "Save them",
+     "params": {
+      "app": "Notion",
+      "op": "Add a page to a database",
+      "values": [
+       {
+        "name": "database_id",
+        "value": ""
+       },
+       {
+        "name": "title",
+        "value": "Content ideas {{ $now }}"
+       }
+      ]
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "newsletter-draft",
+  "group": "Marketing",
+  "about": "Each Friday, turns the week's feed entries into a short newsletter, and sends it once you approve it.",
+  "plan": {
+   "name": "A weekly newsletter, sent after you approve",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Friday at 10",
+     "params": {
+      "mode": "weekly",
+      "time": "10:00",
+      "days": "fri"
+     }
+    },
+    {
+     "id": "f",
+     "type": "rss.read",
+     "name": "This week's posts",
+     "params": {
+      "url": "https://example.com/feed.xml",
+      "only_new": true,
+      "most": 10
+     },
+     "after": "t"
+    },
+    {
+     "id": "g",
+     "type": "data.aggregate",
+     "name": "Put them together",
+     "params": {
+      "into": "titles",
+      "field": "title"
+     },
+     "after": "f"
+    },
+    {
+     "id": "a",
+     "type": "ai.ask",
+     "name": "Write it",
+     "params": {
+      "prompt": "Write a friendly newsletter of at most 150 words that introduces these posts:\n{{ $json.titles.join('\\n') }}",
+      "into": "answer"
+     },
+     "after": "g"
+    },
+    {
+     "id": "q",
+     "type": "logic.approve",
+     "name": "Let me read it",
+     "params": {
+      "title": "Send this newsletter?",
+      "message": "{{ $json.answer }}"
+     },
+     "after": "a"
+    },
+    {
+     "id": "m",
+     "type": "email.send",
+     "name": "Send it",
+     "params": {
+      "to": "list@example.com",
+      "subject": "This week",
+      "body": "{{ $json.answer }}"
+     },
+     "after": "q.approved"
+    }
+   ]
+  }
+ },
+ {
+  "id": "daily-sales",
+  "group": "Money",
+  "about": "At six each evening, adds up the day's Stripe payments and shows you the total.",
+  "plan": {
+   "name": "Today's sales total",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 18:00",
+     "params": {
+      "mode": "daily",
+      "time": "18:00"
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Read the payments",
+     "params": {
+      "app": "Stripe",
+      "op": "List recent payments",
+      "values": [
+       {
+        "name": "most",
+        "value": "100"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "u",
+     "type": "data.summary",
+     "name": "Add them up",
+     "params": {
+      "field": "amount",
+      "how": "sum"
+     },
+     "after": "s"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Sales",
+      "body": "{{ $json.sum / 100 }} from the latest payments.",
+      "once": false
+     },
+     "after": "u"
+    }
+   ]
+  }
+ },
+ {
+  "id": "expense-form",
+  "group": "Money",
+  "about": "A form for logging an expense; each one becomes a row in a Google Sheet.",
+  "plan": {
+   "name": "Log expenses to a sheet",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "expense",
+      "title": "Log an expense",
+      "fields": "what: What was it? *\namount: Amount (number) *\nday: Date (date)",
+      "thanks": "Logged."
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Add a row",
+     "params": {
+      "app": "Google Sheets",
+      "op": "Add a row",
+      "values": [
+       {
+        "name": "spreadsheet_id",
+        "value": ""
+       },
+       {
+        "name": "range",
+        "value": "Sheet1!A1"
+       },
+       {
+        "name": "row",
+        "value": "{{ [$json.day, $json.what, $json.amount] }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "unpaid-invoices",
+  "group": "Money",
+  "about": "Each morning, reminds you of the invoices in your table that are still unpaid.",
+  "plan": {
+   "name": "Remind me of unpaid invoices",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 09:00",
+     "params": {
+      "mode": "daily",
+      "time": "09:00"
+     }
+    },
+    {
+     "id": "f",
+     "type": "data.table",
+     "name": "Find the unpaid",
+     "params": {
+      "table": "Invoices",
+      "do": "find rows",
+      "field": "status",
+      "equals": "unpaid"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Remind me",
+     "params": {
+      "title": "Unpaid: {{ $json.vendor }}",
+      "body": "{{ $json.total }}, due {{ $json.due }}",
+      "once": false
+     },
+     "after": "f"
+    }
+   ]
+  }
+ },
+ {
+  "id": "exchange-rate",
+  "group": "Money",
+  "about": "Each morning, shows you today's rate from US dollars to euros.",
+  "plan": {
+   "name": "Today's exchange rate",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 08:30",
+     "params": {
+      "mode": "daily",
+      "time": "08:30"
+     }
+    },
+    {
+     "id": "g",
+     "type": "http.request",
+     "name": "Get the rates",
+     "params": {
+      "method": "GET",
+      "url": "https://open.er-api.com/v6/latest/USD"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Dollar to euro",
+      "body": "1 USD = {{ $json.body.rates.EUR }} EUR",
+      "once": false
+     },
+     "after": "g"
+    }
+   ]
+  }
+ },
+ {
+  "id": "renewal-reminders",
+  "group": "Money",
+  "about": "Keeps an eye on a table of your subscriptions and reminds you the day one renews.",
+  "plan": {
+   "name": "Subscription renewal reminders",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 09:00",
+     "params": {
+      "mode": "daily",
+      "time": "09:00"
+     }
+    },
+    {
+     "id": "d",
+     "type": "data.date",
+     "name": "Today",
+     "params": {
+      "value": "",
+      "format": "%Y-%m-%d",
+      "into": "today"
+     },
+     "after": "t"
+    },
+    {
+     "id": "f",
+     "type": "data.table",
+     "name": "What renews today",
+     "params": {
+      "table": "Subscriptions",
+      "do": "find rows",
+      "field": "renews",
+      "equals": "{{ $json.today }}"
+     },
+     "after": "d"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Remind me",
+     "params": {
+      "title": "Renews today",
+      "body": "{{ $json.name }}: {{ $json.price }}",
+      "once": false
+     },
+     "after": "f"
+    }
+   ]
+  }
+ },
+ {
+  "id": "price-drop",
+  "group": "Money",
+  "about": "Checks a price twice a day and tells you when it falls under the amount you set.",
+  "plan": {
+   "name": "Tell me when a price drops",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every 12 hours",
+     "params": {
+      "mode": "every",
+      "every": 12,
+      "unit": "hours"
+     }
+    },
+    {
+     "id": "g",
+     "type": "http.request",
+     "name": "Get the price",
+     "params": {
+      "method": "GET",
+      "url": "https://example.com/api/product/42"
+     },
+     "after": "t"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Under my price?",
+     "params": {
+      "left": "{{ $json.body.price }}",
+      "op": "is less than",
+      "right": "50"
+     },
+     "after": "g"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Price drop",
+      "body": "It is now {{ $json.body.price }}.",
+      "once": false
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "github-issues-slack",
+  "group": "Developer",
+  "about": "Posts each new GitHub issue of a repository into a Slack channel.",
+  "plan": {
+   "name": "New GitHub issues to Slack",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new issue",
+     "params": {
+      "app": "GitHub",
+      "op": "List open issues",
+      "values": [
+       {
+        "name": "owner",
+        "value": ""
+       },
+       {
+        "name": "repo",
+        "value": ""
+       }
+      ],
+      "every": 5
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#dev"
+       },
+       {
+        "name": "text",
+        "value": "New issue #{{ $json.number }}: {{ $json.title }} {{ $json.html_url }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "deploy-hook",
+  "group": "Developer",
+  "about": "A web address protected by a secret: calling it pulls the newest code and runs your build.",
+  "plan": {
+   "name": "Deploy when a web address is called",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "deploy",
+      "secret": "change-me",
+      "method": "POST"
+     }
+    },
+    {
+     "id": "g",
+     "type": "git.run",
+     "name": "Pull the newest code",
+     "params": {
+      "folder": "~/Projects/my-site",
+      "do": "pull"
+     },
+     "after": "t"
+    },
+    {
+     "id": "b",
+     "type": "sys.command",
+     "name": "Build it",
+     "params": {
+      "program": "make",
+      "args": [
+       "build"
+      ],
+      "folder": "~/Projects/my-site",
+      "timeout": 900
+     },
+     "after": "g"
+    },
+    {
+     "id": "r",
+     "type": "flow.respond",
+     "name": "Say how it went",
+     "params": {
+      "status": 200,
+      "body": {
+       "built": true
+      }
+     },
+     "after": "b"
+    }
+   ]
+  }
+ },
+ {
+  "id": "nightly-tests",
+  "group": "Developer",
+  "about": "Runs your project's tests every night and tells you only when they fail.",
+  "plan": {
+   "name": "Run the tests every night",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 02:00",
+     "params": {
+      "mode": "daily",
+      "time": "02:00"
+     }
+    },
+    {
+     "id": "c",
+     "type": "sys.command",
+     "name": "Run the tests",
+     "params": {
+      "program": "make",
+      "args": [
+       "test"
+      ],
+      "folder": "~/Projects/my-repo",
+      "timeout": 1800,
+      "fail": false
+     },
+     "after": "t"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Did they fail?",
+     "params": {
+      "left": "{{ $json.code }}",
+      "op": "does not equal",
+      "right": "0"
+     },
+     "after": "c"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "The tests failed",
+      "body": "{{ $json.stderr }}",
+      "once": false
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "git-autosave",
+  "group": "Developer",
+  "about": "Every half hour, saves whatever changed in a folder as a git commit, so nothing is lost.",
+  "plan": {
+   "name": "Save my work to git every half hour",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every 30 minutes",
+     "params": {
+      "mode": "every",
+      "every": 30,
+      "unit": "minutes"
+     }
+    },
+    {
+     "id": "g",
+     "type": "git.run",
+     "name": "Save everything",
+     "params": {
+      "folder": "~/Projects/my-repo",
+      "do": "save everything (commit)",
+      "message": "Autosave {{ $now }}"
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "error-log-watch",
+  "group": "Developer",
+  "about": "Watches a log file and tells you when a line with ERROR is written to it.",
+  "plan": {
+   "name": "Tell me about errors in a log",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.watch",
+     "name": "The log changes",
+     "params": {
+      "what": "a file's contents change",
+      "path": "~/Projects/my-app/app.log",
+      "containing": "ERROR"
+     }
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Tell me",
+     "params": {
+      "title": "Error in the log",
+      "body": "{{ $json.line }}",
+      "once": false
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "bug-form-gitlab",
+  "group": "Developer",
+  "about": "A bug report form that opens a GitLab issue for each report.",
+  "plan": {
+   "name": "Bug reports to GitLab",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "bug",
+      "title": "Report a bug",
+      "fields": "title: What went wrong? *\nsteps: How can we see it? (long) *",
+      "thanks": "Thank you. The bug is filed."
+     }
+    },
+    {
+     "id": "g",
+     "type": "app.call",
+     "name": "Make an issue",
+     "params": {
+      "app": "GitLab",
+      "op": "Make an issue",
+      "values": [
+       {
+        "name": "server",
+        "value": "https://gitlab.com"
+       },
+       {
+        "name": "project",
+        "value": "group%2Fproject"
+       },
+       {
+        "name": "title",
+        "value": "{{ $json.title }}"
+       },
+       {
+        "name": "details",
+        "value": "{{ $json.steps }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "email-to-jira",
+  "group": "Developer",
+  "about": "An email with [bug] in it becomes a Jira issue.",
+  "plan": {
+   "name": "Bug emails to Jira",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "An email with [bug]",
+     "params": {
+      "folder": "INBOX",
+      "containing": "[bug]",
+      "every": 5
+     }
+    },
+    {
+     "id": "j",
+     "type": "app.call",
+     "name": "Make an issue",
+     "params": {
+      "app": "Jira",
+      "op": "Make an issue",
+      "values": [
+       {
+        "name": "site",
+        "value": ""
+       },
+       {
+        "name": "project",
+        "value": "PROJ"
+       },
+       {
+        "name": "summary",
+        "value": "{{ $json.subject }}"
+       },
+       {
+        "name": "details",
+        "value": "{{ $json.text }}"
+       },
+       {
+        "name": "type",
+        "value": "Bug"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "database-report",
+  "group": "Developer",
+  "about": "Each morning, counts yesterday's new rows in a database table and shows you the number.",
+  "plan": {
+   "name": "A morning number from the database",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 08:00",
+     "params": {
+      "mode": "daily",
+      "time": "08:00"
+     }
+    },
+    {
+     "id": "q",
+     "type": "db.postgres",
+     "name": "Count the rows",
+     "params": {
+      "query": "select count(*) as n from orders where created_at > now() - interval '1 day'",
+      "values": [],
+      "how": "once"
+     },
+     "after": "t"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Orders yesterday",
+      "body": "{{ $json.n }}",
+      "once": false
+     },
+     "after": "q"
+    }
+   ]
+  }
+ },
+ {
+  "id": "other-computer-check",
+  "group": "Developer",
+  "about": "Every hour, asks another computer running Joy Flow how busy it is and warns you if it does not answer.",
+  "plan": {
+   "name": "Check on another computer",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every hour",
+     "params": {
+      "mode": "every",
+      "every": 1,
+      "unit": "hours"
+     }
+    },
+    {
+     "id": "r",
+     "type": "remote.run",
+     "name": "Ask it",
+     "params": {
+      "do": "run one step there",
+      "step": "sys.command",
+      "params": {
+       "program": "uptime"
+      },
+      "timeout": 60
+     },
+     "after": "t"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Keep the answer",
+     "params": {
+      "path": "~/Documents/other-computer.log",
+      "content": "{{ $now }} {{ $json.stdout }}",
+      "how": "add to the end"
+     },
+     "after": "r"
+    }
+   ]
+  }
+ },
+ {
+  "id": "failed-deploy-issue",
+  "group": "Developer",
+  "about": "When a workflow that deploys fails, opens a GitHub issue with the error so it is not forgotten.",
+  "plan": {
+   "name": "Open an issue when a deploy fails",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.error",
+     "name": "A workflow failed",
+     "params": {
+      "workflow": "Deploy when a web address is called"
+     }
+    },
+    {
+     "id": "g",
+     "type": "app.call",
+     "name": "Open an issue",
+     "params": {
+      "app": "GitHub",
+      "op": "Create an issue",
+      "values": [
+       {
+        "name": "owner",
+        "value": ""
+       },
+       {
+        "name": "repo",
+        "value": ""
+       },
+       {
+        "name": "title",
+        "value": "Deploy failed"
+       },
+       {
+        "name": "body",
+        "value": "{{ $json.error }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "standup-reminder",
+  "group": "Team",
+  "about": "Each weekday morning, reminds the team's Slack channel that the stand-up is about to start.",
+  "plan": {
+   "name": "Stand-up reminder",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Weekdays at 9:15",
+     "params": {
+      "mode": "weekly",
+      "time": "09:15",
+      "days": "mon,tue,wed,thu,fri"
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Remind the channel",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#team"
+       },
+       {
+        "name": "text",
+        "value": "Stand-up in 15 minutes."
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "request-to-trello",
+  "group": "Team",
+  "about": "A request form for the team: each request becomes a Trello card.",
+  "plan": {
+   "name": "Requests to Trello",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "request",
+      "title": "Ask the team",
+      "fields": "title: What do you need? *\ndetails: Details (long)",
+      "thanks": "Thank you. It is on the board."
+     }
+    },
+    {
+     "id": "c",
+     "type": "app.call",
+     "name": "Add a card",
+     "params": {
+      "app": "Trello",
+      "op": "Add a card",
+      "values": [
+       {
+        "name": "list_id",
+        "value": ""
+       },
+       {
+        "name": "name",
+        "value": "{{ $json.title }}"
+       },
+       {
+        "name": "details",
+        "value": "{{ $json.details }}"
+       },
+       {
+        "name": "key",
+        "value": ""
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "notes-to-notion",
+  "group": "Team",
+  "about": "A form for meeting notes that files each set of notes as a page in Notion.",
+  "plan": {
+   "name": "Meeting notes to Notion",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "notes",
+      "title": "Meeting notes",
+      "fields": "title: Meeting *\nnotes: Notes (long) *",
+      "thanks": "Filed."
+     }
+    },
+    {
+     "id": "n",
+     "type": "app.call",
+     "name": "File the page",
+     "params": {
+      "app": "Notion",
+      "op": "Add a page to a database",
+      "values": [
+       {
+        "name": "database_id",
+        "value": ""
+       },
+       {
+        "name": "title",
+        "value": "{{ $json.title }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "calendar-to-slack",
+  "group": "Team",
+  "about": "Each morning, posts today's calendar events into a Slack channel.",
+  "plan": {
+   "name": "Today's calendar in Slack",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 08:00",
+     "params": {
+      "mode": "daily",
+      "time": "08:00"
+     }
+    },
+    {
+     "id": "c",
+     "type": "app.call",
+     "name": "Read the calendar",
+     "params": {
+      "app": "Google Calendar",
+      "op": "List coming events",
+      "values": [
+       {
+        "name": "calendar_id",
+        "value": "primary"
+       },
+       {
+        "name": "from",
+        "value": "{{ $now }}"
+       },
+       {
+        "name": "most",
+        "value": "10"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "events",
+      "field": "summary"
+     },
+     "after": "c"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Post them",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#team"
+       },
+       {
+        "name": "text",
+        "value": "Today: {{ $json.events.join(', ') }}"
+       }
+      ]
+     },
+     "after": "a"
+    }
+   ]
+  }
+ },
+ {
+  "id": "email-to-asana",
+  "group": "Team",
+  "about": "An email sent to a tasks folder becomes an Asana task.",
+  "plan": {
+   "name": "Emails to Asana tasks",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.email",
+     "name": "A new email",
+     "params": {
+      "folder": "Tasks",
+      "every": 5
+     }
+    },
+    {
+     "id": "a",
+     "type": "app.call",
+     "name": "Add the task",
+     "params": {
+      "app": "Asana",
+      "op": "Add a task",
+      "values": [
+       {
+        "name": "name",
+        "value": "{{ $json.subject }}"
+       },
+       {
+        "name": "notes",
+        "value": "{{ $json.text }}"
+       },
+       {
+        "name": "project_id",
+        "value": ""
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "alert-to-teams",
+  "group": "Team",
+  "about": "A web address that posts whatever is sent to it into a Microsoft Teams channel.",
+  "plan": {
+   "name": "Alerts to Microsoft Teams",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "alert",
+      "respond": "at once"
+     }
+    },
+    {
+     "id": "m",
+     "type": "app.call",
+     "name": "Post it",
+     "params": {
+      "app": "Microsoft Teams",
+      "op": "Send a message (incoming webhook)",
+      "values": [
+       {
+        "name": "webhook_url",
+        "value": "https://...webhook.office.com/..."
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.body.message }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "time-off-request",
+  "group": "Team",
+  "about": "A time-off form: the request waits for a yes or no, and the person is emailed the answer.",
+  "plan": {
+   "name": "Time-off requests with approval",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "time-off",
+      "title": "Ask for time off",
+      "fields": "name: Your name *\nemail: Email (email) *\ndates: Which days? *",
+      "thanks": "Thank you. You will get an email with the answer."
+     }
+    },
+    {
+     "id": "q",
+     "type": "logic.approve",
+     "name": "Decide",
+     "params": {
+      "title": "Time off for {{ $json.name }}?",
+      "message": "{{ $json.dates }}"
+     },
+     "after": "t"
+    },
+    {
+     "id": "y",
+     "type": "email.send",
+     "name": "Say yes",
+     "params": {
+      "to": "{{ $json.email }}",
+      "subject": "Time off approved",
+      "body": "Your time off for {{ $json.dates }} is approved."
+     },
+     "after": "q.approved"
+    },
+    {
+     "id": "n",
+     "type": "email.send",
+     "name": "Say no",
+     "params": {
+      "to": "{{ $json.email }}",
+      "subject": "Time off",
+      "body": "Sorry, your request for {{ $json.dates }} could not be approved. Let's talk."
+     },
+     "after": "q.declined"
+    }
+   ]
+  }
+ },
+ {
+  "id": "lights-evening",
+  "group": "Home",
+  "about": "Turns on the living room lights every evening through Home Assistant.",
+  "plan": {
+   "name": "Lights on in the evening",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 18:30",
+     "params": {
+      "mode": "daily",
+      "time": "18:30"
+     }
+    },
+    {
+     "id": "h",
+     "type": "app.call",
+     "name": "Turn them on",
+     "params": {
+      "app": "Home Assistant",
+      "op": "Call a service",
+      "values": [
+       {
+        "name": "address",
+        "value": "http://homeassistant.local:8123"
+       },
+       {
+        "name": "domain",
+        "value": "light"
+       },
+       {
+        "name": "service",
+        "value": "turn_on"
+       },
+       {
+        "name": "entity_id",
+        "value": "light.living_room"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "too-warm",
+  "group": "Home",
+  "about": "Checks a temperature sensor every ten minutes and sends your phone a note when it is too warm.",
+  "plan": {
+   "name": "Warn me when it gets too warm",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every 10 minutes",
+     "params": {
+      "mode": "every",
+      "every": 10,
+      "unit": "minutes"
+     }
+    },
+    {
+     "id": "h",
+     "type": "app.call",
+     "name": "Read the sensor",
+     "params": {
+      "app": "Home Assistant",
+      "op": "Read a state",
+      "values": [
+       {
+        "name": "address",
+        "value": "http://homeassistant.local:8123"
+       },
+       {
+        "name": "entity_id",
+        "value": "sensor.temperature"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Over 28?",
+     "params": {
+      "left": "{{ $json.state }}",
+      "op": "is greater than",
+      "right": "28"
+     },
+     "after": "h"
+    },
+    {
+     "id": "n",
+     "type": "app.call",
+     "name": "Notify my phone",
+     "params": {
+      "app": "ntfy",
+      "op": "Publish a notification",
+      "values": [
+       {
+        "name": "server",
+        "value": "https://ntfy.sh"
+       },
+       {
+        "name": "topic",
+        "value": "my-topic"
+       },
+       {
+        "name": "text",
+        "value": "It is {{ $json.state }} degrees inside."
+       }
+      ]
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ },
+ {
+  "id": "activity-log",
+  "group": "Home",
+  "about": "Keeps a table of your Strava activities on your own computer.",
+  "plan": {
+   "name": "My Strava activities in a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.app",
+     "name": "A new activity",
+     "params": {
+      "app": "Strava",
+      "op": "List my activities",
+      "values": [],
+      "every": 60
+     }
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Add it",
+     "params": {
+      "table": "Activities",
+      "do": "add or change",
+      "field": "activity",
+      "equals": "{{ $json.id }}",
+      "fields": [
+       {
+        "name": "activity",
+        "value": "{{ $json.id }}"
+       },
+       {
+        "name": "name",
+        "value": "{{ $json.name }}"
+       },
+       {
+        "name": "metres",
+        "value": "{{ $json.distance }}"
+       },
+       {
+        "name": "day",
+        "value": "{{ $json.start_date }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "lights-off-night",
+  "group": "Home",
+  "about": "Turns the lights off at midnight, in case someone forgot.",
+  "plan": {
+   "name": "Lights off at midnight",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every night at midnight",
+     "params": {
+      "mode": "daily",
+      "time": "00:00"
+     }
+    },
+    {
+     "id": "h",
+     "type": "app.call",
+     "name": "Turn them off",
+     "params": {
+      "app": "Home Assistant",
+      "op": "Call a service",
+      "values": [
+       {
+        "name": "address",
+        "value": "http://homeassistant.local:8123"
+       },
+       {
+        "name": "domain",
+        "value": "light"
+       },
+       {
+        "name": "service",
+        "value": "turn_off"
+       },
+       {
+        "name": "entity_id",
+        "value": "light.living_room"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "signups-once",
+  "group": "Data",
+  "about": "Takes sign-ups from a web address and keeps each email address only once.",
+  "plan": {
+   "name": "Keep each sign-up once",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "signup"
+     }
+    },
+    {
+     "id": "s",
+     "type": "data.set",
+     "name": "Pick the address",
+     "params": {
+      "fields": [
+       {
+        "name": "email",
+        "value": "{{ $json.body.email }}"
+       }
+      ],
+      "keep": false
+     },
+     "after": "t"
+    },
+    {
+     "id": "d",
+     "type": "data.dedupe",
+     "name": "Seen before?",
+     "params": {
+      "field": "email",
+      "remember": true
+     },
+     "after": "s"
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Keep it",
+     "params": {
+      "table": "Signups",
+      "do": "add a row",
+      "fields": [
+       {
+        "name": "email",
+        "value": "{{ $json.email }}"
+       }
+      ]
+     },
+     "after": "d"
+    }
+   ]
+  }
+ },
+ {
+  "id": "table-export",
+  "group": "Data",
+  "about": "Each Friday, saves one of your tables as a CSV file you can open in a spreadsheet.",
+  "plan": {
+   "name": "Export a table to CSV every week",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Friday at 5 PM",
+     "params": {
+      "mode": "weekly",
+      "time": "17:00",
+      "days": "fri"
+     }
+    },
+    {
+     "id": "f",
+     "type": "data.table",
+     "name": "Read the rows",
+     "params": {
+      "table": "Customers",
+      "do": "find rows",
+      "limit": 100000
+     },
+     "after": "t"
+    },
+    {
+     "id": "c",
+     "type": "data.csv",
+     "name": "Make CSV text",
+     "params": {
+      "how": "items to text",
+      "field": "text"
+     },
+     "after": "f"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Save the file",
+     "params": {
+      "path": "~/Documents/customers.csv",
+      "content": "{{ $json.text }}",
+      "how": "replace"
+     },
+     "after": "c"
+    }
+   ]
+  }
+ },
+ {
+  "id": "sheet-to-table",
+  "group": "Data",
+  "about": "Every hour, copies the rows of a Google Sheet into a table on this computer, updating rows it already has.",
+  "plan": {
+   "name": "Mirror a Google Sheet in a table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every hour",
+     "params": {
+      "mode": "every",
+      "every": 1,
+      "unit": "hours"
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Read the sheet",
+     "params": {
+      "app": "Google Sheets",
+      "op": "Read rows",
+      "values": [
+       {
+        "name": "spreadsheet_id",
+        "value": ""
+       },
+       {
+        "name": "range",
+        "value": "Sheet1!A1:D100"
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "a",
+     "type": "data.table",
+     "name": "Add or update",
+     "params": {
+      "table": "From the sheet",
+      "do": "add or change",
+      "field": "email",
+      "equals": "{{ $json.email }}",
+      "whole": true
+     },
+     "after": "s"
+    }
+   ]
+  }
+ },
+ {
+  "id": "feedback-average",
+  "group": "Data",
+  "about": "Each Monday, works out last week's average rating from your feedback table.",
+  "plan": {
+   "name": "Weekly average rating",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Monday at 9",
+     "params": {
+      "mode": "weekly",
+      "time": "09:00",
+      "days": "mon"
+     }
+    },
+    {
+     "id": "f",
+     "type": "data.table",
+     "name": "Read the feedback",
+     "params": {
+      "table": "Feedback",
+      "do": "find rows",
+      "limit": 10000
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "data.summary",
+     "name": "Average the ratings",
+     "params": {
+      "field": "rating",
+      "how": "average"
+     },
+     "after": "f"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Show me",
+     "params": {
+      "title": "Average rating",
+      "body": "{{ $json.average }}",
+      "once": false
+     },
+     "after": "s"
+    }
+   ]
+  }
+ },
+ {
+  "id": "airtable-backup",
+  "group": "Data",
+  "about": "Each night, saves the records of an Airtable table as a JSON file on this computer.",
+  "plan": {
+   "name": "Back up an Airtable table",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.schedule",
+     "name": "Every day at 01:00",
+     "params": {
+      "mode": "daily",
+      "time": "01:00"
+     }
+    },
+    {
+     "id": "a",
+     "type": "app.call",
+     "name": "Read the records",
+     "params": {
+      "app": "Airtable",
+      "op": "List records",
+      "values": [
+       {
+        "name": "base_id",
+        "value": ""
+       },
+       {
+        "name": "table",
+        "value": ""
+       }
+      ]
+     },
+     "after": "t"
+    },
+    {
+     "id": "g",
+     "type": "data.aggregate",
+     "name": "Put them in one list",
+     "params": {
+      "into": "records"
+     },
+     "after": "a"
+    },
+    {
+     "id": "j",
+     "type": "data.json",
+     "name": "Make JSON text",
+     "params": {
+      "how": "data to text",
+      "field": "records",
+      "into": "text"
+     },
+     "after": "g"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Save the file",
+     "params": {
+      "path": "~/Backups/airtable.json",
+      "content": "{{ $json.text }}",
+      "how": "replace"
+     },
+     "after": "j"
+    }
+   ]
+  }
+ },
+ {
+  "id": "supabase-intake",
+  "group": "Data",
+  "about": "A form whose answers are added as rows to a Supabase table.",
+  "plan": {
+   "name": "Form answers to Supabase",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.form",
+     "name": "The form",
+     "params": {
+      "path": "intake",
+      "title": "Tell us about you",
+      "fields": "name: Your name *\nemail: Email (email) *",
+      "thanks": "Saved."
+     }
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Add the row",
+     "params": {
+      "app": "Supabase",
+      "op": "Add a row",
+      "values": [
+       {
+        "name": "project_url",
+        "value": "https://xyz.supabase.co"
+       },
+       {
+        "name": "table",
+        "value": "people"
+       },
+       {
+        "name": "key",
+        "value": ""
+       },
+       {
+        "name": "row",
+        "value": "{{ $json }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "check-before-send",
+  "group": "Safety",
+  "about": "A web address for outgoing messages: text with private data or keys is held back, the rest goes to Slack.",
+  "plan": {
+   "name": "Check messages before they leave",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "outgoing"
+     }
+    },
+    {
+     "id": "g",
+     "type": "ai.guard",
+     "name": "Check the words",
+     "params": {
+      "text": "{{ $json.body.text }}",
+      "injection": false
+     },
+     "after": "t"
+    },
+    {
+     "id": "s",
+     "type": "app.call",
+     "name": "Send it",
+     "params": {
+      "app": "Slack",
+      "op": "Send a message",
+      "values": [
+       {
+        "name": "channel",
+        "value": "#general"
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.body.text }}"
+       }
+      ]
+     },
+     "after": "g"
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Note what was held back",
+     "params": {
+      "path": "~/Documents/held-back.log",
+      "content": "{{ $now }} held back: {{ $json.guard.why }}\n",
+      "how": "add to the end"
+     },
+     "after": "g.blocked"
+    }
+   ]
+  }
+ },
+ {
+  "id": "approve-commands",
+  "group": "Safety",
+  "about": "A web address that can ask this computer to run a command, but only after you approve each one.",
+  "plan": {
+   "name": "Approve a command before it runs",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.webhook",
+     "name": "A web call arrives",
+     "params": {
+      "path": "run",
+      "secret": "change-me"
+     }
+    },
+    {
+     "id": "q",
+     "type": "logic.approve",
+     "name": "Ask me",
+     "params": {
+      "title": "Run this command?",
+      "message": "{{ $json.body.program }}"
+     },
+     "after": "t"
+    },
+    {
+     "id": "c",
+     "type": "sys.command",
+     "name": "Run it",
+     "params": {
+      "program": "{{ $json.body.program }}",
+      "args": [],
+      "timeout": 120
+     },
+     "after": "q.approved"
+    },
+    {
+     "id": "r",
+     "type": "flow.respond",
+     "name": "Say it was declined",
+     "params": {
+      "status": 403,
+      "body": {
+       "ran": false
+      }
+     },
+     "after": "q.declined"
+    }
+   ]
+  }
+ },
+ {
+  "id": "failure-to-phone",
+  "group": "Safety",
+  "about": "When any workflow fails, sends a notification to your phone.",
+  "plan": {
+   "name": "Failures to my phone",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.error",
+     "name": "A workflow failed",
+     "params": {}
+    },
+    {
+     "id": "n",
+     "type": "app.call",
+     "name": "Notify my phone",
+     "params": {
+      "app": "ntfy",
+      "op": "Publish a notification",
+      "values": [
+       {
+        "name": "server",
+        "value": "https://ntfy.sh"
+       },
+       {
+        "name": "topic",
+        "value": "my-topic"
+       },
+       {
+        "name": "text",
+        "value": "{{ $json.workflow }} failed: {{ $json.error }}"
+       }
+      ]
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "usb-log",
+  "group": "Safety",
+  "about": "Keeps a log of every USB drive plugged into or removed from this computer.",
+  "plan": {
+   "name": "Log every USB drive",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.watch",
+     "name": "A USB drive comes or goes",
+     "params": {
+      "what": "a USB drive is plugged in or removed",
+      "only": "either"
+     }
+    },
+    {
+     "id": "w",
+     "type": "file.write",
+     "name": "Write it down",
+     "params": {
+      "path": "~/Documents/usb.log",
+      "content": "{{ $now }} {{ $json.event }} {{ $json.name }}\n",
+      "how": "add to the end"
+     },
+     "after": "t"
+    }
+   ]
+  }
+ },
+ {
+  "id": "startup-check",
+  "group": "Safety",
+  "about": "When the computer starts, checks that your backup drive folder is there and warns you if it is not.",
+  "plan": {
+   "name": "Check my backup when the computer starts",
+   "steps": [
+    {
+     "id": "t",
+     "type": "trigger.start",
+     "name": "The computer starts",
+     "params": {}
+    },
+    {
+     "id": "l",
+     "type": "sys.command",
+     "name": "Look for the backup",
+     "params": {
+      "program": "ls",
+      "args": [
+       "~/Backups"
+      ],
+      "fail": false
+     },
+     "after": "t"
+    },
+    {
+     "id": "i",
+     "type": "logic.if",
+     "name": "Missing?",
+     "params": {
+      "left": "{{ $json.code }}",
+      "op": "does not equal",
+      "right": "0"
+     },
+     "after": "l"
+    },
+    {
+     "id": "n",
+     "type": "sys.notify",
+     "name": "Warn me",
+     "params": {
+      "title": "Backup folder missing",
+      "body": "~/Backups could not be read.",
+      "once": false
+     },
+     "after": "i.true"
+    }
+   ]
+  }
+ }
+]

@@ -227,6 +227,15 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - A program can talk to it too: `POST /chat/PATH` with `{"message": "...", "session": "..."}` answers `{"ok", "reply", "session", "run"}`.
 - The template "A chat that checks before it answers" puts Guardrails between the chat and the local AI.
 
+### 126 templates to start from
+
+"Start from a template" (and `joyflow templates`) offers 126 ready-made workflows in 14 groups: Everyday, Files, Web, AI, Email, Sales, Support, Marketing, Money, Developer, Team, Home, Data and Safety. A box at the top finds them by what they do or the app they use ("slack", "invoice", "approval").
+
+- Each one arrives switched off, as an ordinary workflow to change to your needs.
+- The tests hold every template to the real step list: each setting is one its step has, each app action is one that app has with that action's values, it saves like a hand-made workflow, and it runs from start to end with every outside step stood in for.
+- Templates that use an app (Slack, Stripe, Shopify, HubSpot and so on) were not run against those services. The field names they read from an app's answer follow that app's own API and may need a touch after your first real run.
+- Most of them are written in `tools/make_templates.py`, which writes `src/templates_more.json`. To add one, add it there and run the script.
+
 ### A builder that tests its own work
 
 "Describe a workflow" (and `joyflow build`, `POST /api/build`, MCP `build_workflow`) does not hand over a workflow it has not tried.

@@ -2,7 +2,16 @@
 //! plain-English builder makes, so they are checked and laid out the same way.
 use serde_json::{json, Value};
 
-fn all() -> Vec<(&'static str, &'static str, &'static str, Value)> {
+/// Every template: (id, group, what it does, the plan). The first ones are written here;
+/// the larger part is in templates_more.json, written by tools/make_templates.py.
+fn all() -> Vec<(String, String, String, Value)> {
+    let mut all: Vec<(String, String, String, Value)> = first().into_iter().map(|(id, group, about, plan)| (id.to_string(), group.to_string(), about.to_string(), plan)).collect();
+    let more: Vec<Value> = serde_json::from_str(include_str!("templates_more.json")).expect("templates_more.json");
+    all.extend(more.into_iter().map(|t| (crate::expr::text(&t["id"]), crate::expr::text(&t["group"]), crate::expr::text(&t["about"]), t["plan"].clone())));
+    all
+}
+
+fn first() -> Vec<(&'static str, &'static str, &'static str, Value)> {
     vec![
         ("morning-brief", "Everyday", "Each morning, reads a news feed and shows you the five newest headlines.", json!({"name": "Morning headlines", "steps": [
             {"id": "t", "type": "trigger.schedule", "name": "Every morning at 8", "params": {"mode": "daily", "time": "08:00", "catch_up": true}},
@@ -76,7 +85,12 @@ fn all() -> Vec<(&'static str, &'static str, &'static str, Value)> {
 
 /// The gallery: id, name, group, what it does, how many steps.
 pub fn list() -> Vec<Value> {
-    all().into_iter().map(|(id, group, about, plan)| json!({"id": id, "name": plan["name"], "group": group, "about": about, "steps": plan["steps"].as_array().map(|s| s.len())})).collect()
+    all().into_iter().map(|(id, group, about, plan)| {
+        // The apps it uses, so the gallery's search finds "Slack" or "Stripe".
+        let mut uses: Vec<String> = plan["steps"].as_array().into_iter().flatten().filter_map(|s| s["params"]["app"].as_str().map(String::from)).collect();
+        uses.dedup();
+        json!({"id": id, "name": plan["name"], "group": group, "about": about, "steps": plan["steps"].as_array().map(|s| s.len()), "uses": uses})
+    }).collect()
 }
 
 /// One template as a workflow, ready to save (switched off).
@@ -93,7 +107,9 @@ mod tests {
     #[test]
     fn every_template_is_a_sound_workflow() {
         let _h = crate::test_home("templates");
-        assert!(list().len() >= 12);
+        assert!(list().len() >= 100, "{}", list().len());
+        let ids: std::collections::HashSet<String> = all().into_iter().map(|t| t.0).collect();
+        assert_eq!(ids.len(), all().len(), "two templates share an id");
         for t in list() {
             let id = t["id"].as_str().unwrap();
             let plan = all().into_iter().find(|x| x.0 == id).unwrap().3;
@@ -108,9 +124,26 @@ mod tests {
                     if let Some(options) = spec["options"].as_array() {
                         assert!(options.contains(v), "{id}: {} {k} can't be {v}", kind.ty);
                     }
+                    // An app's action is one that app has, and its values are that action's.
+                    if let Some(by) = spec["options_by"].as_object() {
+                        let app = n["params"]["app"].as_str().unwrap();
+                        assert!(by.get(app).and_then(|o| o.as_array()).is_some_and(|o| o.contains(v)), "{id}: {app} has no action {v}");
+                    }
+                    if let Some(by) = spec["defaults_by"].as_object() {
+                        let key = format!("{}/{}", n["params"]["app"].as_str().unwrap(), n["params"]["op"].as_str().unwrap());
+                        let known: Vec<&str> = by.get(&key).and_then(|d| d.as_array()).unwrap_or_else(|| panic!("{id}: no values known for {key}")).iter().filter_map(|d| d["name"].as_str()).collect();
+                        for given in v.as_array().unwrap() {
+                            assert!(known.contains(&given["name"].as_str().unwrap()), "{id}: {key} has no value {}", given["name"]);
+                        }
+                    }
                 }
             }
-            assert!(crate::store::save_workflow(workflow(id).unwrap()).is_ok() || true);
+            // It saves like a hand-made one.
+            let saved = crate::store::save_workflow(workflow(id).unwrap()).unwrap_or_else(|e| panic!("{id}: {e}"));
+            // And it runs from start to end, with every step that reaches outside stood in for.
+            let mut tried = saved.clone();
+            let r = crate::build::prove(&mut tried, &json!({"tests": [{"name": "dry", "data": {}}]}));
+            assert_eq!(r["failed"], 0, "{id}: {}", r["results"][0]["why"]);
         }
     }
 }
