@@ -94,11 +94,30 @@ pub fn check(receipt: &Value, output: Option<&Value>) -> Result<Value, String> {
         "signer": if mine { text(&who["name"]) } else { known.unwrap_or_else(|| format!("{} (not a signer this computer knows)", text(&says["by"]["name"]))) },
         "joy_name_checked": false,
     });
+    // A .joy name on the receipt is checked against the name's own record on the chain.
+    if let Some(name) = says_name(&out) {
+        match crate::names::key_of(&name) {
+            Ok(Some(k)) if k == key => {
+                out["joy_name_checked"] = json!(true);
+                out["joy_name_ok"] = json!(true);
+            }
+            Ok(found) => {
+                out["joy_name_checked"] = json!(true);
+                out["joy_name_ok"] = json!(false);
+                out["joy_name_note"] = json!(if found.is_some() { format!("{name} names another signing key") } else { format!("{name} has no {} record", crate::names::RECORD) });
+            }
+            Err(e) => out["joy_name_note"] = json!(e),
+        }
+    }
     if let Some(data) = output {
         let items = if data.is_array() { data.clone() } else { json!([data]) };
         out["output_matches"] = json!(says["output_mark"] == mark(&items).as_str());
     }
     Ok(out)
+}
+
+fn says_name(checked: &Value) -> Option<String> {
+    checked["says"]["by"]["joy_name"].as_str().filter(|n| !n.is_empty()).map(String::from)
 }
 
 #[cfg(test)]
@@ -140,10 +159,45 @@ mod tests {
         assert_ne!(bad["body"], r["body"]);
         assert!(check(&bad, None).unwrap_err().contains("changed after it was signed"));
         assert!(check(&json!({"hello": 1}), None).is_err());
-        // A .joy name is carried as said, and marked as not checked.
+        // A .joy name is carried as said; with the chain not asked, it is marked as not checked.
+        std::env::set_var("JOYFLOW_NAMES_RPC", "off");
         crate::pack::set_joy_name("terry.joy").unwrap();
         let named = check(&make(&record, &wf, &[], None).unwrap(), None).unwrap();
         assert_eq!((named["says"]["by"]["joy_name"].as_str(), named["joy_name_checked"].as_bool(), named["says"]["output_mark"].is_null()), (Some("terry.joy"), Some(false), true));
+        assert!(named["joy_name_note"].as_str().unwrap().contains("switched off"));
+        // A stand-in chain: it answers every text() call with the record it was given.
+        let chain = |record: String| {
+            use std::io::{Read, Write};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let asked = String::from_utf8_lossy(&buf[..n]).to_string();
+                    // Only the right call for the right name gets the record.
+                    let right = asked.contains(&format!("0x59d1d43c{}", hex(&crate::names::namehash("terry.joy"))));
+                    let text = if right { record.clone() } else { String::new() };
+                    let data = format!("0x{:064x}{:064x}{}", 32, text.len(), hex(text.as_bytes())) + &"0".repeat((64 - (text.len() * 2) % 64) % 64);
+                    let body = json!({"jsonrpc": "2.0", "id": 1, "result": data}).to_string();
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            });
+            format!("http://127.0.0.1:{port}/")
+        };
+        let r = make(&record, &wf, &[], None).unwrap();
+        // The name's record holds this computer's key: the name is theirs.
+        std::env::set_var("JOYFLOW_NAMES_RPC", chain(text(&r["key"])));
+        let c = check(&r, None).unwrap();
+        assert_eq!((c["joy_name_checked"].as_bool(), c["joy_name_ok"].as_bool()), (Some(true), Some(true)), "{c:#}");
+        // The record holds someone else's key, or nothing: the claim is refused, the signature still stands.
+        std::env::set_var("JOYFLOW_NAMES_RPC", chain("someone-elses-key".into()));
+        let c = check(&r, None).unwrap();
+        assert_eq!((c["sound"].as_bool(), c["joy_name_ok"].as_bool()), (Some(true), Some(false)));
+        assert!(c["joy_name_note"].as_str().unwrap().contains("another signing key"));
+        std::env::set_var("JOYFLOW_NAMES_RPC", chain(String::new()));
+        assert!(check(&r, None).unwrap()["joy_name_note"].as_str().unwrap().contains("has no joy.flowKey record"));
+        std::env::remove_var("JOYFLOW_NAMES_RPC");
         assert!(crate::pack::set_joy_name("not a name").is_err());
     }
 }

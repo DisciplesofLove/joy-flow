@@ -23,7 +23,7 @@ taken from any of them. Licence: Apache-2.0 (see `LICENSE`).
     joyflow app list | add ADDRESS-OR-FILE [NAME] | mcp CONNECTION [NAME] | remove NAME   apps, and adding your own
     joyflow pack NAME [FILE]      a workflow as a signed package
     joyflow trust | plugin | share   signers this computer knows, plug-in steps, other computers
-    joyflow receipt RUN | check FILE [DATA] | id NAME | name NAME.joy   signed run receipts
+    joyflow receipt RUN | check FILE [DATA] | id NAME | name NAME.joy | whose NAME.joy   signed run receipts
     joyflow mcp                   Joy Flow as an MCP tool server (stdio)
     joyflow import --joycreate [DIR]   bring in every flow JoyCreate has saved
     joyflow secret [set NAME VALUE | copy NAME | remove NAME]   secrets for {{ $secret.NAME }}
@@ -264,7 +264,7 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - **Content ID.** Every workflow has a fingerprint of exactly what it does: its steps, their settings and how they are joined (`joyflow receipt id NAME`, `GET /api/workflows/ID/content-id`). The same workflow has the same ID on every computer; change one setting and it changes. Where steps sit on the canvas, notes, tests, pinned data and whether it is switched on do not count.
 - **Receipts.** Tick "Keep a signed receipt of each run" in a workflow's Settings and each run ends with a short note signed by this computer's key (the one `joyflow pack` signs with): the workflow's content ID, fingerprints of what went in and what came out, how it ended, how many steps, when. None of the data itself is in it. The run bar's Receipt button shows and saves it; `joyflow receipt RUN [FILE]` and `GET /api/runs/ID/receipt` give it too.
 - **Checking one.** `joyflow receipt check FILE [DATA]` (or `POST /api/receipts/check`) works on any computer: it says whether the receipt is unchanged and who signed it (a signer you know by `joyflow trust`, or not), and with DATA, whether that is the data the run gave.
-- **.joy names.** `joyflow receipt name terry.joy` puts a .joy name on this computer's receipts. The name is carried as said: Joy Flow does not yet ask the chain whether the name belongs to the key that signed, and a check says so (`joy_name_checked: false`).
+- **.joy names.** `joyflow receipt name terry.joy` puts a .joy name on this computer's receipts and prints the text record (`joy.flowKey` = this computer's signing key) for the name's owner to save on the name. A check then asks the .joy resolver on Arbitrum One for that record: if it holds the key that signed, the receipt is from that name; if it holds another key or nothing, the check says the name is not theirs; if the chain can't be reached, it says the name was not checked. Joy Flow only reads (`src/names.rs`): it holds no wallet and never writes to the chain. `joyflow receipt whose NAME.joy` shows a name's record. `JOYFLOW_NAMES_RPC` names another RPC address, or `off`. No real name carries the record yet, so the yes answer was tested against a stand-in chain only; the real chain was read once and answered that genesis.joy has no record.
 - A receipt proves that this key signed this note and that nothing changed since. It does not prove the computer was honest about what it ran.
 
 ### A builder that tests its own work
