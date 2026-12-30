@@ -422,6 +422,38 @@ fn api(req: &Req) -> Api {
             }
             Ok((200, Value::Array(store::search_runs(q("workflow"), q("status"), q("search"), limit))))
         }
+        ("GET", ["tables"]) => Ok((200, crate::tables::list())),
+        ("POST", ["tables"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let cols: Vec<String> = b["columns"].as_array().into_iter().flatten().map(text).collect();
+            Ok((200, crate::tables::create(&text(&b["name"]), &cols).map_err(bad)?))
+        }
+        ("GET", ["tables", name]) => {
+            let name = crate::expr::url_decode(name);
+            let limit = req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200usize).min(5000);
+            let value = req.query.get("equals").map(|v| json!(v)).unwrap_or(Value::Null);
+            let which = match req.query.get("field").map(|f| f.trim()).filter(|f| !f.is_empty()) {
+                Some(f) => crate::tables::Which::Field(f, &value),
+                None => crate::tables::Which::All,
+            };
+            crate::tables::read(&name, &which, limit, true).map_err(bad)?.map(|t| (200, t)).ok_or(missing("table"))
+        }
+        ("DELETE", ["tables", name]) => Ok((200, json!({"deleted": crate::tables::drop(&crate::expr::url_decode(name)).map_err(bad)?}))),
+        ("POST", ["tables", name, "rows"]) => {
+            let b = body_json(req).map_err(bad)?;
+            let fields = b.as_object().ok_or_else(|| bad("a row is an object of column: value".into()))?;
+            Ok((200, crate::tables::add(&crate::expr::url_decode(name), fields).map_err(bad)?))
+        }
+        ("PUT", ["tables", name, "rows", id]) => {
+            let b = body_json(req).map_err(bad)?;
+            let fields = b.as_object().ok_or_else(|| bad("a row is an object of column: value".into()))?;
+            let id = id.parse::<u64>().map_err(|_| bad("a row's id is a number".into()))?;
+            crate::tables::change(&crate::expr::url_decode(name), &crate::tables::Which::Id(id), fields, false).map_err(bad)?.pop().map(|r| (200, r)).ok_or(missing("row"))
+        }
+        ("DELETE", ["tables", name, "rows", id]) => {
+            let id = id.parse::<u64>().map_err(|_| bad("a row's id is a number".into()))?;
+            Ok((200, json!({"removed": crate::tables::remove(&crate::expr::url_decode(name), &crate::tables::Which::Id(id)).map_err(bad)?})))
+        }
         ("GET", ["stats"]) => {
             let days = req.query.get("days").and_then(|d| d.parse::<f64>().ok()).filter(|d| *d > 0.0).unwrap_or(7.0).min(366.0);
             Ok((200, store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64)))

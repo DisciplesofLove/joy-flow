@@ -1865,3 +1865,64 @@ fn the_run_board_finds_runs_and_counts_failures() {
     std::env::remove_var("JOYFLOW_DAILY_NOTE");
     std::env::remove_var("JOYFLOW_UTC_OFFSET");
 }
+
+#[test]
+fn a_table_keeps_rows_between_runs() {
+    let _h = test_home("tables");
+    use crate::tables::{self, Which};
+    // A sign-up workflow: add the person unless they are there, then count everyone.
+    let w = wf(
+        &[
+            ("start", "trigger.manual", json!({})),
+            ("look", "data.table", json!({"table": "Customers", "do": "find rows", "field": "email", "equals": "{{ $json.email }}"})),
+            ("add", "data.table", json!({"table": "Customers", "do": "add a row", "fields": [{"name": "email", "value": "{{ $json.email }}"}, {"name": "name", "value": "{{ $json.name }}"}, {"name": "visits", "value": "{{ 1 }}"}]})),
+            ("again", "data.table", json!({"table": "Customers", "do": "change rows", "field": "id", "equals": "{{ $json.id }}", "fields": [{"name": "visits", "value": "{{ $json.visits + 1 }}"}]})),
+        ],
+        &["start>look", "look.none>add", "look>again"],
+    );
+    let go = |data: Value| engine::run(Start { workflow: w.clone(), data: vec![data], ..Default::default() }, store::new_id("r"), Default::default());
+    let (rec, out) = go(json!({"email": "ada@example.com", "name": "Ada"}));
+    assert_eq!(rec["status"], "success", "{rec:#}");
+    let out = out.unwrap();
+    assert_eq!((out[0]["id"].clone(), out[0]["visits"].clone(), out[0]["name"].clone()), (json!(1), json!(1), json!("Ada")));
+    // The same person again: found this time, so the visit is counted, not a second row made.
+    let out = go(json!({"email": "ada@example.com", "name": "Ada"})).1.unwrap();
+    assert_eq!((out[0]["id"].clone(), out[0]["visits"].clone()), (json!(1), json!(2)));
+    let out = go(json!({"email": "grace@example.com", "name": "Grace"})).1.unwrap();
+    assert_eq!(out[0]["id"], 2);
+    assert_eq!(tables::count("Customers", &Which::All).unwrap(), 2);
+    assert_eq!(tables::list()[0], json!({"name": "Customers", "rows": 2, "columns": ["email", "name", "visits"], "updated": tables::list()[0]["updated"]}));
+    // The name is found whatever its case or spacing; values tell 5 from other things, not 5 from "5".
+    assert_eq!(tables::find(" customers ", &Which::Field("visits", &json!("2")), 10).unwrap()[0]["email"], "ada@example.com");
+    assert!(tables::find("Customers", &Which::Field("email", &json!("ADA@example.com")), 10).unwrap().is_empty());
+    assert!(tables::find("Nobody", &Which::All, 10).unwrap().is_empty());
+
+    // Add or change, the whole item as the row, count, remove.
+    let step = |params: Value, item: Value| {
+        let w = wf(&[("start", "trigger.manual", json!({})), ("t", "data.table", params)], &["start>t"]);
+        engine::run(Start { workflow: w, data: vec![item], ..Default::default() }, store::new_id("r"), Default::default()).1
+    };
+    let up = json!({"table": "Stock", "do": "add or change", "field": "sku", "equals": "{{ $json.sku }}", "whole": true, "fields": []});
+    assert_eq!(step(up.clone(), json!({"sku": "A1", "left": 5})).unwrap()[0]["id"], 1);
+    let again = step(up.clone(), json!({"sku": "A1", "left": 3})).unwrap();
+    assert_eq!((again[0]["id"].clone(), again[0]["left"].clone()), (json!(1), json!(3)));
+    assert_eq!(step(up, json!({"sku": "B2", "left": 9})).unwrap()[0]["id"], 2);
+    assert_eq!(step(json!({"table": "Stock", "do": "count rows", "field": ""}), json!({})).unwrap()[0]["count"], 2);
+    assert!(step(json!({"table": "Stock", "do": "add or change", "field": "", "fields": []}), json!({})).unwrap_err().contains("needs the column"));
+    assert_eq!(step(json!({"table": "Stock", "do": "remove rows", "field": "sku", "equals": "A1"}), json!({})).unwrap()[0]["removed"], 1);
+    // An id is never used twice, even after its row is gone.
+    assert_eq!(tables::add("Stock", json!({"sku": "C3"}).as_object().unwrap()).unwrap()["id"], 3);
+    // A row can't overwrite the fields Joy Flow keeps itself.
+    let r = tables::change("Stock", &Which::Id(3), json!({"id": 99, "created": "x", "left": 1}).as_object().unwrap(), false).unwrap();
+    assert_eq!(r[0]["id"], 3);
+    assert_ne!(r[0]["created"], "x");
+    // CSV, with a value that needs quoting.
+    tables::add("Notes", json!({"text": "said \"hi\", left"}).as_object().unwrap()).unwrap();
+    let csv = tables::csv("Notes").unwrap().unwrap();
+    assert!(csv.starts_with("id,text,created,updated\n1,\"said \"\"hi\"\", left\","), "{csv}");
+    assert!(tables::add("   ", &Default::default()).is_err());
+    assert!(tables::add("../../etc", json!({"a": 1}).as_object().unwrap()).is_ok(), "odd letters become dashes, never a path");
+    assert!(store::home().join("tables").join("------etc.json").exists());
+    assert!(tables::drop("Notes").unwrap());
+    assert!(tables::csv("Notes").unwrap().is_none());
+}

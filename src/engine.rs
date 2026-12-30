@@ -411,7 +411,7 @@ impl Exec {
     /// run's place need not be written down just for it.
     fn harmless(&self, id: &str) -> bool {
         let t = self.node(id).map(|n| crate::expr::text(&n["type"])).unwrap_or_default();
-        t.starts_with("data.") && t != "data.memory" && t != "data.dedupe" || matches!(t.as_str(), "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
+        t.starts_with("data.") && !matches!(t.as_str(), "data.memory" | "data.dedupe" | "data.table") || matches!(t.as_str(), "logic.if" | "logic.switch" | "logic.merge" | "logic.noop" | "logic.loop" | "note") || t.starts_with("trigger.")
     }
 
     /// Writes down where the run is: what the steps so far gave and what is next, `id`

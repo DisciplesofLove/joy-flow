@@ -7,6 +7,7 @@
 //!   joyflow show RUN                    one run, step by step
 //!   joyflow import FILE                 save a workflow file, a signed package, an n8n export or a JoyCreate flow (it arrives switched off)
 //!   joyflow import --joycreate [DIR]    bring in every flow JoyCreate's own engine saved (DIR: its flows folder)
+//!   joyflow table [list | show NAME | csv NAME | remove NAME]   the tables workflows keep rows in
 //!   joyflow secret [set NAME VALUE | copy NAME | remove NAME]   values steps read as {{ $secret.NAME }}
 //!   joyflow export WORKFLOW             print a workflow
 //!   joyflow pack WORKFLOW [FILE]        a workflow as a signed package
@@ -48,6 +49,7 @@ mod plugin;
 mod pg;
 mod sched;
 mod store;
+mod tables;
 mod templates;
 mod watch;
 #[cfg(test)]
@@ -120,6 +122,26 @@ fn real_main() -> Result<(), String> {
         "list" => {
             for w in store::workflows() {
                 println!("{:<24} {:<4} {:>3} steps  {}", expr::text(&w["id"]), if w["active"] == true { "on" } else { "off" }, w["nodes"].as_array().map(|n| n.len()).unwrap_or(0), expr::text(&w["name"]));
+            }
+            Ok(())
+        }
+        "table" => {
+            match (args.get(1).map(|s| s.as_str()), args.get(2)) {
+                (Some("show"), Some(name)) => {
+                    let t = tables::read(name, &tables::Which::All, 50, true)?.ok_or_else(|| format!("there is no table '{name}'"))?;
+                    println!("{}: {} rows, columns: {}", expr::text(&t["name"]), t["matching"], t["columns"].as_array().into_iter().flatten().map(expr::text).collect::<Vec<_>>().join(", "));
+                    for r in t["rows"].as_array().into_iter().flatten() {
+                        println!("{r}");
+                    }
+                }
+                (Some("csv"), Some(name)) => print!("{}", tables::csv(name)?.ok_or_else(|| format!("there is no table '{name}'"))?),
+                (Some("remove"), Some(name)) => println!("{}", if tables::drop(name)? { "Removed." } else { "There is no such table." }),
+                (None, _) | (Some("list"), _) => {
+                    for t in tables::list().as_array().into_iter().flatten() {
+                        println!("{:<28} {:>7} rows  {}", expr::text(&t["name"]), t["rows"], t["columns"].as_array().into_iter().flatten().map(expr::text).collect::<Vec<_>>().join(", "));
+                    }
+                }
+                _ => return Err("use: joyflow table [list | show NAME | csv NAME | remove NAME]".into()),
             }
             Ok(())
         }
@@ -389,6 +411,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow list | runs [WORKFLOW] | show RUN");
             println!("  joyflow import FILE | export WORKFLOW | on WORKFLOW | off WORKFLOW");
             println!("  joyflow import --joycreate [DIR]     every flow JoyCreate's own engine saved");
+            println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
             println!("  joyflow steps                       the kinds of step");

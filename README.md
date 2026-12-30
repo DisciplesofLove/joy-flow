@@ -81,7 +81,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 67 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 68 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -188,6 +188,14 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - **How each workflow is doing.** Above the list: runs, failures and the share that failed, the usual and the slowest time and the last error of every workflow over the last day, 7 or 30 days, worst first. `GET /api/stats?days=7` gives the same, and so does the MCP tool `run_stats`.
 - **A note each morning when something failed.** Once a day, from eight by this computer's clock, one notification names the workflows that failed in the last day. Nothing is sent when all went well. `JOYFLOW_DAILY_NOTE=off` switches it off.
 
+## Coming next: tables
+
+- **Tables of Joy Flow's own.** A workflow can keep rows between runs (customers, orders it has seen, a to-do list) with nothing to set up. One table is one plain file, `tables/NAME.json`; every row gets an `id` that is never used twice, and `created` and `updated`.
+- **The Table step** (`data.table`): `add a row`, `find rows`, `change rows`, `add or change` (change the row if it is there, else add it), `remove rows`, `count rows`. Rows are picked by one column's value (`field`, `equals`), or `id`. The columns to set are written like Set fields, or the whole item becomes the row. Items that find or change nothing go out of the `none` output, so "not there yet" and "there" can take different paths. A table is made the first time a row is added.
+- **Tables in the editor**: see the tables, make one, add and remove rows, change a cell by clicking it, add a column, save as CSV.
+- `joyflow table [list | show NAME | csv NAME | remove NAME]`.
+- A table holds up to 100,000 rows; past that, use the PostgreSQL step.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -222,6 +230,9 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `GET /api/workflows/ID/history`, `.../history/V`, `POST .../history/V/restore` | The last 50 saved versions; bring one back. |
 | `GET /api/workflows/ID/package` | The workflow as a signed package. |
 | `GET /api/runs?workflow=ID&limit=N&status=S&search=WORDS` | The run history, newest first; `status` and `search` narrow it. |
+| `GET /api/tables`, `POST /api/tables` | The tables; make one with `{"name", "columns": [...]}` (an existing one gains the columns it lacks). |
+| `GET /api/tables/NAME?limit=N&field=COLUMN&equals=VALUE`, `DELETE /api/tables/NAME` | A table with its newest rows (all, or those where a column has a value); delete it. |
+| `POST /api/tables/NAME/rows`, `PUT /api/tables/NAME/rows/ID`, `DELETE /api/tables/NAME/rows/ID` | Add a row (`{column: value}`), change one, remove one. |
 | `GET /api/stats?days=N` | How each workflow has done: runs, failures, times, last error. |
 | `GET /api/runs/RUN` | One run: status, times, and each step's items. |
 | `POST /api/runs/RUN/stop`, `/again`, `/explain` | Stop it, run again from the failed step, have the AI explain the failure. |
@@ -278,7 +289,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (83 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (84 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

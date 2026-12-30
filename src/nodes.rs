@@ -150,6 +150,14 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "key", "label": "Name", "kind": "text", "default": "last_seen"},
                 {"name": "value", "label": "Value to write", "kind": "text", "default": "", "show": {"how": "write"}},
                 {"name": "into", "label": "Field to put it in", "kind": "text", "default": "remembered"}])),
+            k("data.table", "Table", "Data", "Keeps rows in a table of Joy Flow's own between runs: add, find, change, remove or count them. No database to set up.", M, &["main", "none"], json!([
+                {"name": "table", "label": "Table", "kind": "text", "default": "Customers", "help": "A table is made the first time a row is added to it. See and edit tables under Tables."},
+                {"name": "do", "label": "Do", "kind": "choice", "options": ["add a row", "find rows", "change rows", "add or change", "remove rows", "count rows"], "default": "add a row"},
+                {"name": "field", "label": "Rows where this column", "kind": "text", "default": "", "show": {"do": ["find rows", "change rows", "add or change", "remove rows", "count rows"]}, "help": "A column's name, or id. Empty = every row."},
+                {"name": "equals", "label": "is", "kind": "text", "default": "{{ $json.email }}", "show": {"do": ["find rows", "change rows", "add or change", "remove rows", "count rows"]}},
+                {"name": "whole", "label": "Use the whole item as the row", "kind": "yes", "default": false, "show": {"do": ["add a row", "change rows", "add or change"]}},
+                {"name": "fields", "label": "Columns to set", "kind": "fields", "default": [{"name": "email", "value": "{{ $json.email }}"}], "show": {"do": ["add a row", "change rows", "add or change"]}},
+                {"name": "limit", "label": "At most this many rows", "kind": "number", "default": 100, "show": {"do": "find rows"}}])),
             // ---- choosing a path ----
             k("logic.if", "If", "Logic", "Sends each item one way when the test passes and another when it doesn't.", M, &["true", "false"], cond(json!([]))),
             k("logic.switch", "Switch", "Logic", "Sends each item down the path whose value matches.", M, &["case1", "case2", "case3", "case4", "else"], json!([
@@ -691,6 +699,59 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
                 out.push(item);
             }
             Ok(main(out))
+        }
+        "data.table" => {
+            // Each item does its own work on the table. Items that find or change nothing
+            // go out of `none`, so a workflow can tell "not there yet" from "there".
+            let (mut out, mut none) = (Vec::new(), Vec::new());
+            for i in 0..n {
+                let (table, what) = (c.text("table", i)?, c.text("do", i)?);
+                let (field, equals) = (c.text("field", i)?, c.param("equals", i)?);
+                let field = field.trim();
+                let which = if field.is_empty() { crate::tables::Which::All } else { crate::tables::Which::Field(field, &equals) };
+                let fields = || -> Result<serde_json::Map<String, Value>, String> {
+                    let mut row = if c.flag("whole", i)? { as_object(&c.items()[i]) } else { json!({}) };
+                    for f in c.param("fields", i)?.as_array().into_iter().flatten() {
+                        let name = text(&f["name"]);
+                        if !name.trim().is_empty() {
+                            row[name.trim()] = f["value"].clone();
+                        }
+                    }
+                    Ok(row.as_object().cloned().unwrap_or_default())
+                };
+                let item = as_object(&c.items()[i]);
+                match what.as_str() {
+                    "find rows" => {
+                        let rows = crate::tables::find(&table, &which, (c.num("limit", i)?.max(1.0) as usize).min(crate::tables::MAX_ROWS))?;
+                        if rows.is_empty() {
+                            none.push(item);
+                        }
+                        out.extend(rows);
+                    }
+                    "change rows" | "add or change" => {
+                        if field.is_empty() && what == "add or change" {
+                            return Err("\"Add or change\" needs the column to look in, so it can tell whether the row is there.".into());
+                        }
+                        let rows = crate::tables::change(&table, &which, &fields()?, what == "add or change")?;
+                        if rows.is_empty() {
+                            none.push(item);
+                        }
+                        out.extend(rows);
+                    }
+                    "remove rows" => {
+                        let mut item = item;
+                        item["removed"] = json!(crate::tables::remove(&table, &which)?);
+                        out.push(item);
+                    }
+                    "count rows" => {
+                        let mut item = item;
+                        item["count"] = json!(crate::tables::count(&table, &which)?);
+                        out.push(item);
+                    }
+                    _ => out.push(crate::tables::add(&table, &fields()?)?),
+                }
+            }
+            Ok(vec![("main".to_string(), out), ("none".to_string(), none)])
         }
         "data.items" => Ok(main(to_items(c.data("items", 0)?))),
         "data.filter" | "logic.if" => {
