@@ -34,6 +34,7 @@ mod clock;
 mod creds;
 mod docs;
 mod engine;
+mod guard;
 mod expr;
 mod http;
 mod joyflows;

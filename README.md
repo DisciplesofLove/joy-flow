@@ -82,7 +82,7 @@ A node:
 | Field | Meaning |
 |---|---|
 | `id` | A short name of your own, unique in the workflow. Edges and `$node["id"]` use it. |
-| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 68 with their settings. |
+| `type` | The kind of step, for example `http.request`. `joyflow steps` or `GET /api/node-types` lists all 69 with their settings. |
 | `name` | The label on the canvas. |
 | `params` | The step's settings. Any text setting may hold `{{ }}` expressions. A setting left out takes its default. |
 | `pos` | `[x, y]` on the canvas. |
@@ -216,6 +216,18 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `joyflow test NAME [TEST]` runs them and ends with exit code 1 if one fails; `POST /api/workflows/ID/tests` (`{"workflow": {...}?, "only": "name"?}`) and the MCP tool `test_workflow` answer `{tests, passed, failed, results: [{name, ok, why, run, ms}]}`. `POST /api/runs/RUN/as-test` gives a test made from a run.
 - A test run is kept in the history as started by `test`; it starts no failure workflow and is left out of the run board's counts.
 
+### Guardrails
+
+The Guardrails step (`ai.guard`) checks text before it goes to an AI, a customer or another app. Its built-in checks run on this computer and need no model:
+
+- **Private data**: email addresses, phone numbers, card numbers (checked digit by digit, so an order number is not taken for one), bank account (IBAN) and social security numbers.
+- **Passwords, keys and tokens**: private keys, wallet keys, AI provider, GitHub, AWS, Slack, Google and Stripe keys, sign-in tokens, and `password: ...` written out.
+- **Instructions slipped in for an AI**: "ignore your instructions", a new role, a request for the hidden instructions, jailbreak wording, a made-up system message.
+- **Words you ban**, and a longest length.
+- **Your own rule** in plain words ("No promises about delivery dates"), judged by the local AI. The text reaches the model as data to check. If the model can't be asked, the step fails: nothing passes unchecked.
+
+When something is found the item goes out of `blocked` (the default), or the part found is replaced by its kind (`[email address]`) and the item carries on, or the run stops. Each item gets a `guard` report: `ok`, what kind of thing was found and a masked hint, never the thing itself.
+
 ### Draft and live
 
 Changing a workflow that is switched on changes what runs, at once. A workflow that keeps a live copy does not: you work on a draft, and what runs changes only when you publish.
@@ -323,7 +335,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (86 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (87 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
