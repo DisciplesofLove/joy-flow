@@ -50,6 +50,7 @@ mod nodes;
 mod oauth;
 mod openapi;
 mod pack;
+mod paid;
 mod peer;
 mod perms;
 mod plugin;

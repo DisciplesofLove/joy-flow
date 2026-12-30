@@ -289,6 +289,16 @@ A shelf is a folder on any web server: one `shelf.json` and the signed workflow 
 - Shelf addresses are https (or this computer). A package sits beside its shelf or at a whole https address.
 - Paid workflows and a listing in Joy Marketplace are not part of this.
 
+### Paid workflows
+
+Give "When a web address is called" a **price per call, in USDC**, and that workflow is for sale. Joy Flow holds no wallet and checks no payment. JoyCreate's pay-per-call (x402) does both.
+
+- A call to a priced address is answered `402` with the price and starts nothing, unless it carries this computer's pay key in the `X-Joy-Paid` header. The key is a random secret in Joy Flow's folder (`paid.key`) that JoyCreate, on the same computer, reads.
+- JoyCreate's gateway is the address buyers call. It asks for the USDC, checks the payment, passes the call on with the pay key and the payer (`X-Joy-Payer`), and collects only when Joy Flow answers that the run ended well. A failed run costs the buyer nothing.
+- A paid call is always answered when the run has ended, even if the step says "at once". The run sees `$json.paid` (`usd`, `payer`); the pay key never reaches the run's data.
+- `GET /api/paid` lists what is for sale: path, price, workflow and its content ID.
+- **The JoyCreate side is not built yet.** Until its gateway passes calls on (`/v1/flows/PATH`), a priced address can only be reached with the pay key by hand. Nothing here has moved money, on a test network or a real one.
+
 ### A builder that tests its own work
 
 "Describe a workflow" (and `joyflow build`, `POST /api/build`, MCP `build_workflow`) does not hand over a workflow it has not tried.

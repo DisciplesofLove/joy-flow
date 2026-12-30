@@ -1312,6 +1312,20 @@ fn the_editor_answers_a_named_front_door() {
         assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"hi\":\"Ann\""), "{r}");
     }
     assert!(call("POST", "/webhook/new-signup?token=pw-1", &host, "{\"name\":\"Ann\"}").contains("\"hi\":\"Ann\""));
+    // A priced address: nothing runs without JoyCreate's pay key, and the key never reaches the run.
+    let mut w = wf(&[("in", "trigger.webhook", json!({"path": "sell", "price_usd": 0.25, "respond": "at once"})), ("s", "data.set", json!({"fields": [{"name": "usd", "value": "{{ $json.paid.usd }}"}, {"name": "payer", "value": "{{ $json.paid.payer }}"}, {"name": "leak", "value": "{{ $json.headers['x-joy-paid'] }}"}], "keep": false}))], &["in>s"]);
+    w["id"] = Value::Null;
+    w["active"] = json!(true);
+    let sold = crate::expr::text(&store::save_workflow(w).unwrap()["id"]);
+    let r = call("POST", "/webhook/sell", &host, "{}");
+    assert!(r.starts_with("HTTP/1.1 402") && r.contains("\"price_usd\":0.25") && r.contains("/v1/flows/sell"), "{r}");
+    assert!(call("POST", "/webhook/sell", &format!("{host}X-Joy-Paid: guess\r\n"), "{}").starts_with("HTTP/1.1 402"));
+    assert!(store::runs(&sold, 10).is_empty());
+    let key = crate::paid::key().unwrap();
+    // With the key the run happens, and is waited for even though the step says "at once".
+    let r = call("POST", "/webhook/sell", &format!("{host}X-Joy-Paid: {key}\r\nX-Joy-Payer: 0xabc\r\n"), "{}");
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"usd\":0.25") && r.contains("\"payer\":\"0xabc\"") && !r.contains(&key), "{r}");
+    assert_eq!(crate::paid::list().iter().map(|p| (crate::expr::text(&p["path"]), p["price_usd"].as_f64())).collect::<Vec<_>>(), [("sell".to_string(), Some(0.25))]);
     // An address signed by GitHub: only a call with GitHub's signature over these very bytes starts a run.
     let mut w = wf(&[("in", "trigger.webhook", json!({"path": "pushed", "signed_by": "GitHub", "signing_secret": "whsec_test"})), ("s", "data.set", json!({"fields": [{"name": "kind", "value": "{{ $json.body.type }}"}], "keep": false}))], &["in>s"]);
     w["id"] = Value::Null;
