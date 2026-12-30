@@ -236,6 +236,17 @@ The "When a chat message arrives" start (`trigger.chat`) gives a workflow its ow
 - Templates that use an app (Slack, Stripe, Shopify, HubSpot and so on) were not run against those services. The field names they read from an app's answer follow that app's own API and may need a touch after your first real run.
 - Most of them are written in `tools/make_templates.py`, which writes `src/templates_more.json`. To add one, add it there and run the script.
 
+### Instant app starts
+
+"When an app has something new" looks at the app every few minutes. For a start the moment something happens, let the app call you: on "When a web address is called", set **Calls are signed by** to GitHub, Stripe, Shopify, Slack, GitLab, Telegram, or "other" (an HMAC-SHA256 of the body in a header you name).
+
+- Every call must then carry that app's own signature, checked over the bytes exactly as they arrived (`src/signed.rs`). A wrong or missing signature gets 403 and starts nothing. Stripe and Slack sign the time too; a call more than five minutes old is refused.
+- A delivery the app sends twice (GitHub's delivery id, Stripe's event id, Shopify's webhook id, Slack's event id) starts one run.
+- Slack's "is this address yours?" question is answered by itself, after its signature is checked.
+- The step's settings show the address to paste into the app, with a Copy button and where in the app it goes.
+- The app has to reach the address. Joy Flow answers on this computer only, so an app on the internet needs a public address that leads here: a tunnel, or a cloud workspace's own address (`JOYFLOW_ALLOW_HOST`).
+- The signature checks are tested against signatures worked out separately with Python. No real GitHub, Stripe, Shopify, Slack, GitLab or Telegram account has called it yet.
+
 ### A builder that tests its own work
 
 "Describe a workflow" (and `joyflow build`, `POST /api/build`, MCP `build_workflow`) does not hand over a workflow it has not tried.

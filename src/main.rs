@@ -52,6 +52,7 @@ mod perms;
 mod plugin;
 mod pg;
 mod sched;
+mod signed;
 mod store;
 mod tables;
 mod usage;

@@ -626,9 +626,12 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let Some((wf, node)) = found else {
         return fail(stream, 404, if test { "No workflow has this webhook address." } else { "No switched-on workflow has this webhook address." });
     };
-    // The secret may be typed, or named: {{ $secret.NAME }}.
-    let secret = match node["params"]["secret"].as_str().unwrap_or("") {
-        s if s.contains("{{") => {
+    // A secret may be typed, or named: {{ $secret.NAME }}.
+    let read = |typed: &str| -> Result<String, String> {
+        if !typed.contains("{{") {
+            return Ok(typed.to_string());
+        }
+        {
             struct S(String);
             impl crate::expr::Scope for S {
                 fn var(&self, _: &str) -> Value {
@@ -641,12 +644,12 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
                     crate::nodes::secret(name, &self.0)
                 }
             }
-            match crate::expr::fill(s, &S(crate::expr::text(&wf["name"]))) {
-                Ok(v) => crate::expr::text(&v),
-                Err(e) => return fail(stream, 500, &format!("This webhook's secret can't be read: {e}")),
-            }
+            crate::expr::fill(typed, &S(crate::expr::text(&wf["name"]))).map(|v| crate::expr::text(&v))
         }
-        s => s.to_string(),
+    };
+    let secret = match read(node["params"]["secret"].as_str().unwrap_or("")) {
+        Ok(s) => s,
+        Err(e) => return fail(stream, 500, &format!("This webhook's secret can't be read: {e}")),
     };
     let secret = secret.as_str();
     let sent = |v: Option<&String>| v.map(|s| s.as_str()) == Some(secret);
@@ -659,6 +662,21 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     } else {
         serde_json::from_slice(&req.body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&req.body)))
     };
+    // An app's own signature, checked over the bytes exactly as they arrived.
+    let by = node["params"]["signed_by"].as_str().unwrap_or("");
+    let signed = !by.is_empty() && by != crate::signed::BY[0];
+    if signed {
+        let key = match read(node["params"]["signing_secret"].as_str().unwrap_or("")) {
+            Ok(s) => s,
+            Err(e) => return fail(stream, 500, &format!("This webhook's signing secret can't be read: {e}")),
+        };
+        if let Err(e) = crate::signed::check(by, key.trim(), node["params"]["signature_header"].as_str().unwrap_or(""), &req.headers, &req.body, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) {
+            return fail(stream, 403, &e);
+        }
+        if let Some(answer) = crate::signed::handshake(by, &body) {
+            return reply(stream, 200, &answer);
+        }
+    }
     let mut headers = req.headers.clone();
     headers.remove("x-joy-secret");
     headers.remove("x-joy-token");
@@ -676,6 +694,8 @@ fn webhook(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let limit = wf["settings"]["timeout_s"].as_u64().filter(|t| *t > 0).unwrap_or(300);
     // The same key sent again within a day starts nothing: the caller hears of the first run.
     let key = req.headers.get("idempotency-key").or_else(|| req.headers.get("x-idempotency-key")).map(|k| k.trim().to_string()).filter(|k| !k.is_empty() && k.len() <= 200);
+    // A signed call's own delivery name does the same: apps send a delivery again when the answer was slow.
+    let key = key.or_else(|| if signed { crate::signed::delivery(by, &req.headers, &data[0]["body"]) } else { None });
     let wid = text(&wf["id"]);
     // A call seen before is answered before the starts are counted: it starts nothing.
     if let Some(run) = key.as_ref().and_then(|k| engine::seen_call(&wid, k)) {

@@ -1290,6 +1290,20 @@ fn the_editor_answers_a_named_front_door() {
         assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"hi\":\"Ann\""), "{r}");
     }
     assert!(call("POST", "/webhook/new-signup?token=pw-1", &host, "{\"name\":\"Ann\"}").contains("\"hi\":\"Ann\""));
+    // An address signed by GitHub: only a call with GitHub's signature over these very bytes starts a run.
+    let mut w = wf(&[("in", "trigger.webhook", json!({"path": "pushed", "signed_by": "GitHub", "signing_secret": "whsec_test"})), ("s", "data.set", json!({"fields": [{"name": "kind", "value": "{{ $json.body.type }}"}], "keep": false}))], &["in>s"]);
+    w["id"] = Value::Null;
+    w["active"] = json!(true);
+    let pushed = crate::expr::text(&store::save_workflow(w).unwrap()["id"]);
+    let body = r#"{"id":"evt_1","type":"invoice.paid"}"#;
+    let sig = "X-Hub-Signature-256: sha256=f1e372fddd5fdc2b7f7637fb477c1516b9a1fc65ab14dec08f4fa089b014922a\r\nX-GitHub-Delivery: d-1\r\n";
+    assert!(call("POST", "/webhook/pushed", &host, body).starts_with("HTTP/1.1 403"));
+    assert!(call("POST", "/webhook/pushed", &format!("{host}{sig}"), "{}").starts_with("HTTP/1.1 403"));
+    let r = call("POST", "/webhook/pushed", &format!("{host}{sig}"), body);
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("\"kind\":\"invoice.paid\""), "{r}");
+    // GitHub sends the same delivery again: it starts nothing more.
+    assert!(call("POST", "/webhook/pushed", &format!("{host}{sig}"), body).contains("duplicate"));
+    assert_eq!(store::runs(&pushed, 10).len(), 1);
     std::env::remove_var("JOYFLOW_ALLOW_HOST");
     engine::SERVING.store(false, std::sync::atomic::Ordering::Relaxed);
 }
