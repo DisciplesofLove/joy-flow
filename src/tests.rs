@@ -506,7 +506,7 @@ fn plain_words_become_a_workflow_and_the_ai_is_asked_again_when_wrong() {
     // The same through the MCP server: build, list, run, read the run.
     let said = |name: &str, args: Value| crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}})).unwrap()["result"].clone();
     assert!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
-    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(crate::mcpserver::answer(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 10);
     let made = said("save_workflow", json!({"workflow": {"name": "Adder", "steps": [{"id": "a", "type": "trigger.manual"}, {"id": "b", "type": "data.set", "params": {"fields": [{"name": "sum", "value": "{{ $json.x + $json.y }}"}]}, "after": ["a"]}]}}));
     assert!(made["isError"].is_null(), "{made}");
     let ran = said("run_workflow", json!({"workflow": "Adder", "data": {"x": 2, "y": 3}}));
@@ -1925,4 +1925,88 @@ fn a_table_keeps_rows_between_runs() {
     assert!(store::home().join("tables").join("------etc.json").exists());
     assert!(tables::drop("Notes").unwrap());
     assert!(tables::csv("Notes").unwrap().is_none());
+}
+
+#[test]
+fn a_workflow_is_tested_before_it_is_trusted() {
+    let _h = test_home("cases");
+    use crate::cases;
+    let log = store::home().join("sent.txt");
+    // Greets a customer and "sends" the greeting (a file write stands for the outside world);
+    // someone without a name is refused.
+    let mut w = wf(
+        &[
+            ("in", "trigger.manual", json!({})),
+            ("named", "logic.if", json!({"conditions": [{"left": "{{ $json.name }}", "op": "is not empty", "right": ""}]})),
+            ("greet", "data.set", json!({"fields": [{"name": "greeting", "value": "Hello {{ $json.name }}"}], "keep": true})),
+            ("send", "file.write", json!({"path": log.to_string_lossy(), "content": "{{ $json.greeting }}", "how": "add to the end"})),
+            ("refuse", "logic.stop", json!({"message": "A customer needs a name"})),
+        ],
+        &["in>named", "named.true>greet", "greet>send", "named.false>refuse"],
+    );
+    w["name"] = json!("Greeter");
+    w["tests"] = json!([
+        {"name": "A customer is greeted", "data": {"name": "Ada", "plan": "pro"}, "pins": {"send": [{"sent": true}]},
+         "expect": {"result": [{"sent": true}], "steps": ["greet", "send"], "not_steps": ["refuse"]}},
+        {"name": "No name is refused", "data": {"plan": "pro"}, "expect": {"status": "error", "contains": "needs a name", "not_steps": ["greet"]}},
+    ]);
+    let r = cases::run_all(&w, None);
+    assert_eq!((r["tests"].clone(), r["passed"].clone(), r["failed"].clone()), (json!(2), json!(2), json!(0)), "{r:#}");
+    assert!(!log.exists(), "the stand-in kept the test from writing anything");
+    assert_eq!(cases::run_all(&w, Some("No name is refused"))["tests"], 1);
+
+    // Wrong expectations are told apart, each in plain words.
+    w["tests"] = json!([
+        {"name": "wrong answer", "data": {"name": "Ada"}, "pins": {"send": [{"sent": true, "to": "ada"}]}, "expect": {"result": {"sent": false}}},
+        {"name": "should fail", "data": {"name": "Ada"}, "pins": {"send": [{}]}, "expect": {"status": "error"}},
+        {"name": "should pass", "data": {}, "expect": {}},
+        {"name": "wrong path", "data": {"name": "Ada"}, "pins": {"send": [{}]}, "expect": {"steps": ["refuse"], "not_steps": ["greet"], "contains": "zebra"}},
+        {"name": "no such step", "data": {}, "pins": {"nowhere": [{}]}, "expect": {}},
+        {"name": "too few", "data": {"name": "Ada"}, "pins": {"send": [{}]}, "expect": {"result": [{}, {}]}},
+    ]);
+    let r = cases::run_all(&w, None);
+    assert_eq!(r["failed"], 6, "{r:#}");
+    let why = |i: usize| r["results"][i]["why"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>().join(" | ");
+    assert_eq!(why(0), "result[0].sent: expected false, got true");
+    assert_eq!(why(1), "It was expected to fail, and went well.");
+    assert!(why(2).starts_with("It was expected to go well, and failed: refuse: A customer needs a name"), "{}", why(2));
+    assert!(why(3).contains("\"zebra\" is nowhere in the result.") && why(3).contains("'refuse' was expected to run") && why(3).contains("'greet' ran"), "{}", why(3));
+    assert!(why(4).contains("no such step"));
+    assert_eq!(why(5), "result: 2 items expected, 1 item came");
+    // What "holds" means: more fields and more entries are fine, 1 is 1.0.
+    assert!(cases::holds(&json!({"a": 1, "b": {"c": [1]}}), &json!({"a": 1.0, "b": {"c": [1, 2], "d": 0}, "e": 5}), "x").is_ok());
+    assert!(cases::holds(&json!({"a": null}), &json!({}), "x").is_ok());
+    assert_eq!(cases::holds(&json!({"a": "1"}), &json!({"a": 1}), "x").unwrap_err(), "x.a: expected \"1\", got 1");
+
+    // Tests are saved with the workflow. With "run the tests first" ticked, a workflow whose
+    // tests fail is not switched on; without it, or with passing tests, it is.
+    w["settings"] = json!({"test_before_on": true});
+    let saved = store::save_workflow(w.clone()).unwrap();
+    assert_eq!(saved["tests"].as_array().unwrap().len(), 6);
+    let err = cases::gate(&saved).unwrap_err();
+    assert!(err.starts_with("Not switched on: 6 of its 6 tests failed. \"wrong answer\": result[0].sent"), "{err}");
+    let mut loose = saved.clone();
+    loose["settings"] = json!({});
+    assert!(cases::gate(&loose).is_ok());
+    let mut good = saved.clone();
+    good["tests"] = json!([{"name": "ok", "data": {"name": "Ada"}, "pins": {"send": [{}]}, "expect": {"steps": ["greet"]}}]);
+    assert!(cases::gate(&good).is_ok());
+    assert!(!log.exists());
+
+    // A test run is kept in the history as a test, starts no failure workflow, and is left out of the counts.
+    let runs = store::runs("", 100);
+    assert!(!runs.is_empty() && runs.iter().all(|r| r["mode"] == "test"));
+    assert_eq!(store::run_stats(0)["total"]["runs"], 0);
+
+    // A run that went right becomes a test: the same start, the same answer.
+    let (rec, _) = engine::run(Start { workflow: good.clone(), data: vec![json!({"name": "Grace"})], ..Default::default() }, store::new_id("r"), Default::default());
+    assert_eq!(rec["status"], "success", "{rec:#}");
+    let case = cases::from_run(&rec, "Like Grace's run");
+    assert_eq!(case["data"][0]["name"], "Grace");
+    assert_eq!(case["expect"]["status"], "success");
+    good["tests"] = json!([case]);
+    assert_eq!(cases::run_all(&good, None)["passed"], 1);
+    let (bad, _) = engine::run(Start { workflow: good.clone(), data: vec![json!({})], ..Default::default() }, store::new_id("r"), Default::default());
+    let case = cases::from_run(&bad, "No name");
+    assert_eq!(case["expect"], json!({"status": "error", "contains": "refuse: A customer needs a name"}));
 }

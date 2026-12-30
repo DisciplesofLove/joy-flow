@@ -227,7 +227,7 @@ impl Exec {
         let t0 = Instant::now();
         let items_in: usize = inputs.values().map(|i| i.len()).sum();
         let mut tries = 0u64;
-        let pinned = node["pinned"].as_array().filter(|p| !p.is_empty() && self.mode == "manual").cloned();
+        let pinned = node["pinned"].as_array().filter(|p| !p.is_empty() && matches!(self.mode.as_str(), "manual" | "test")).cloned();
         self.log.clear();
         let outcome: Result<Ports, String> = if node["disabled"] == true {
             Ok(vec![("main".to_string(), inputs.get("main").cloned().unwrap_or_default())])
@@ -533,7 +533,7 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         store::save_run(&record).ok();
         let wid = exec.wf["id"].as_str().unwrap_or("").to_string();
         store::trim_runs(&wid, exec.wf["settings"]["keep_runs"].as_u64().unwrap_or(200).max(1) as usize);
-        if record["status"] == "error" && exec.mode != "error" && !exec.only {
+        if record["status"] == "error" && exec.mode != "error" && exec.mode != "test" && !exec.only {
             on_failure(&record);
         }
     }

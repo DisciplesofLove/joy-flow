@@ -330,6 +330,9 @@ fn api(req: &Req) -> Api {
         ("POST", ["workflows", id, "active"]) => {
             let mut w = store::workflow(id).ok_or(missing("workflow"))?;
             w["active"] = json!(body_json(req).map_err(bad)?["active"] == true);
+            if w["active"] == true {
+                crate::cases::gate(&w).map_err(bad)?;
+            }
             let w = store::save_workflow(w).map_err(bad)?;
             sched::CHANGED.store(true, Ordering::Relaxed);
             Ok((200, json!({"id": id, "active": w["active"]})))
@@ -354,6 +357,19 @@ fn api(req: &Req) -> Api {
                 return Ok((200, record));
             }
             Ok((202, json!({"run": engine::spawn(start)})))
+        }
+        ("POST", ["workflows", id, "tests"]) => {
+            // Runs the workflow's tests: the saved ones, or those of the workflow on screen.
+            let saved = store::workflow(id).ok_or(missing("workflow"))?;
+            let b = body_json(req).map_err(bad)?;
+            let mut wf = if b["workflow"].is_object() { b["workflow"].clone() } else { saved };
+            wf["id"] = json!(id);
+            Ok((200, crate::cases::run_all(&wf, b["only"].as_str())))
+        }
+        ("POST", ["runs", id, "as-test"]) => {
+            let run = store::find_run(id).ok_or(missing("run"))?;
+            let name = text(&body_json(req).map_err(bad)?["name"]);
+            Ok((200, crate::cases::from_run(&run, if name.trim().is_empty() { "A run that went right" } else { name.trim() })))
         }
         ("POST", ["workflows", id, "step"]) => {
             // One step alone, fed by what the steps before it gave last time (or pinned data).

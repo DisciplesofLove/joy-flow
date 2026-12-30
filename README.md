@@ -73,6 +73,7 @@ Top level:
 | `edges` | The connections (below). |
 | `active` | `true` = switched on: its schedules, webhooks, forms and watchers are live. New and imported workflows start `false`. |
 | `about` | A sentence about it (optional). |
+| `tests` | Its saved tests (optional): see "tests for workflows" below. |
 | `settings` | Optional. `settings.after_stop: "leave"` keeps a run that was going when Joy Flow stopped from carrying on at the next start. `settings.allow` is "what this workflow may touch": `{on, folders, programs, hosts, ai, joycreate}`. Switched on, every step is held to the list. `settings.on_error` names a workflow (name or id) to run when a run fails; it gets `{flow, flow_id, error, step, run_id, started_by}`. |
 | `id`, `created`, `updated` | Given by Joy Flow when it is saved. |
 
@@ -196,6 +197,25 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `joyflow table [list | show NAME | csv NAME | remove NAME]`.
 - A table holds up to 100,000 rows; past that, use the PostgreSQL step.
 
+## Coming next: tests for workflows
+
+- **A workflow carries its own tests**, under `tests`. Each has a `name`, the `data` to start with (and `trigger`, the start step, if there are several), optional `pins`, and what to `expect`:
+
+  ```json
+  { "name": "A customer is greeted",
+    "data": {"name": "Ada"},
+    "pins": { "send": [{"sent": true}] },
+    "expect": { "status": "success", "result": [{"greeting": "Hello Ada"}],
+                "contains": "Ada", "steps": ["greet"], "not_steps": ["refuse"] } }
+  ```
+
+- `pins` stand in for steps that reach outside (a mail sent, a payment taken): the step is not run and gives the items written here, so a test can run as often as wanted. A step is named by its id or its label.
+- `expect.status` is `success` (the default) or `error`. `expect.result` need only name what matters: other fields, and items after the ones listed, may be anything. `contains` looks for words in the result, or in the error. `steps` must have run; `not_steps` must not.
+- **In the editor**: Tests (top bar) lists them, runs one or all, shows in plain words why one failed, and makes a test from the last run ("the same start, the answer it gave").
+- **Before switching on**: with "Run the tests before this workflow is switched on" ticked (`settings.test_before_on`), a workflow with a failing test stays off and says which test and why. This holds in the editor, `joyflow on` and the MCP tool.
+- `joyflow test NAME [TEST]` runs them and ends with exit code 1 if one fails; `POST /api/workflows/ID/tests` (`{"workflow": {...}?, "only": "name"?}`) and the MCP tool `test_workflow` answer `{tests, passed, failed, results: [{name, ok, why, run, ms}]}`. `POST /api/runs/RUN/as-test` gives a test made from a run.
+- A test run is kept in the history as started by `test`; it starts no failure workflow and is left out of the run board's counts.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -226,6 +246,7 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `DELETE /api/workflows/ID` | Delete it. |
 | `POST /api/workflows/ID/active` | `{"active": true}` switches it on or off. |
 | `POST /api/workflows/ID/run` | Run it. Body: `{"data": item or [items], "trigger": node id, "workflow": {...}}`, all optional. Answers 202 `{"run": id}`; with `?wait=1` it waits and answers the whole run record. |
+| `POST /api/workflows/ID/tests` | Run its tests (all, or `{"only": "name"}`); `{"workflow": {...}}` tests what is on screen. |
 | `POST /api/workflows/ID/step` | Run one step alone: `{"node": id, "items": [...]}`. |
 | `GET /api/workflows/ID/history`, `.../history/V`, `POST .../history/V/restore` | The last 50 saved versions; bring one back. |
 | `GET /api/workflows/ID/package` | The workflow as a signed package. |
@@ -262,7 +283,7 @@ Not under `/api/`, and without the header:
 | `/api/peer/hello`, `/run`, `/step` | Only when sharing is on (`joyflow share on`): another computer's "Run on another computer" step, with `Authorization: Bearer` and the sharing password. With sharing on Joy Flow listens on the network, but outsiders get these three addresses and nothing else. |
 
 `joyflow mcp` offers the same things to an assistant as MCP tools: list_workflows,
-run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs, run_stats,
+run_workflow, build_workflow, save_workflow, list_step_types, switch_workflow, list_runs, run_stats, test_workflow,
 get_run.
 
 ## How it is built
@@ -289,7 +310,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (84 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (85 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

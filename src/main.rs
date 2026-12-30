@@ -7,6 +7,7 @@
 //!   joyflow show RUN                    one run, step by step
 //!   joyflow import FILE                 save a workflow file, a signed package, an n8n export or a JoyCreate flow (it arrives switched off)
 //!   joyflow import --joycreate [DIR]    bring in every flow JoyCreate's own engine saved (DIR: its flows folder)
+//!   joyflow test NAME [TEST]      run a workflow's saved tests; fails (exit 1) if one does
 //!   joyflow table [list | show NAME | csv NAME | remove NAME]   the tables workflows keep rows in
 //!   joyflow secret [set NAME VALUE | copy NAME | remove NAME]   values steps read as {{ $secret.NAME }}
 //!   joyflow export WORKFLOW             print a workflow
@@ -27,6 +28,7 @@ mod apps;
 mod browser;
 mod code;
 mod build;
+mod cases;
 mod clock;
 mod creds;
 mod docs;
@@ -327,9 +329,30 @@ fn real_main() -> Result<(), String> {
         s @ ("on" | "off") => {
             let mut w = find(&arg(1)?)?;
             w["active"] = json!(s == "on");
+            if s == "on" {
+                cases::gate(&w)?;
+            }
             let w = store::save_workflow(w)?;
             // A running engine reads the list again within 15 seconds.
             println!("'{}' is {s}", expr::text(&w["name"]));
+            Ok(())
+        }
+        "test" => {
+            let w = find(&arg(1)?)?;
+            let r = cases::run_all(&w, args.get(2).map(|s| s.as_str()));
+            if r["tests"] == 0 {
+                return Err(format!("'{}' has no tests yet. Add them in the editor (Tests), or under \"tests\" in its file.", expr::text(&w["name"])));
+            }
+            for t in r["results"].as_array().into_iter().flatten() {
+                println!("{}  {}  ({} ms)", if t["ok"] == true { "passed" } else { "FAILED" }, expr::text(&t["name"]), t["ms"]);
+                for why in t["why"].as_array().into_iter().flatten() {
+                    println!("        {}", expr::text(why));
+                }
+            }
+            println!("{} of {} passed", r["passed"], r["tests"]);
+            if r["failed"] != 0 {
+                return Err(format!("{} failed", r["failed"]));
+            }
             Ok(())
         }
         "steps" => {
@@ -411,6 +434,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow list | runs [WORKFLOW] | show RUN");
             println!("  joyflow import FILE | export WORKFLOW | on WORKFLOW | off WORKFLOW");
             println!("  joyflow import --joycreate [DIR]     every flow JoyCreate's own engine saved");
+            println!("  joyflow test NAME [TEST]      run a workflow's saved tests");
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");

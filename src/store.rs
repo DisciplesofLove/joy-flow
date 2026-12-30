@@ -336,7 +336,7 @@ pub fn run_stats(since_ms: i64) -> Value {
     for f in run_files() {
         let Some(r) = read_json(&f) else { continue };
         let started = r["started"].as_str().unwrap_or("");
-        if started < since.as_str() || r["partial"] == true {
+        if started < since.as_str() || r["partial"] == true || r["mode"] == "test" {
             continue;
         }
         let wid = r["workflow_id"].as_str().unwrap_or("").to_string();
