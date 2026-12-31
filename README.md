@@ -365,6 +365,13 @@ body is the list. The answer then has `body` (every row), `pages` (how many were
 first page came from. When a service answers 429 (slow down), the step waits as long as the service
 asks, at most a minute, and tries again up to three times; `waited_for_service` says how often.
 
+### Pick data by clicking
+
+A step's Settings now end with "Data you can use": the fields the steps before it gave in the last
+run (or their pinned test data), each with what it held. Click a box, then click a field, and the
+right expression is put in at the cursor: `{{ $json.customer.email }}` for the step just before,
+`{{ $("Step name").json.total }}` for an earlier one. Nothing to remember or type.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

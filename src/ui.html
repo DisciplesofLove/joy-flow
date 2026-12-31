@@ -97,6 +97,7 @@ tr.row{cursor:pointer}tr.row:hover{background:var(--panel2)}
 textarea.code{min-height:220px;white-space:pre;tab-size:2}
 #runbar{position:absolute;left:12px;bottom:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:none;max-width:60%;z-index:2}
 #zoom{position:absolute;right:12px;bottom:12px;display:flex;gap:4px;z-index:2}
+.pick details{margin:4px 0}.pick summary{cursor:pointer;font-size:12px;color:var(--muted)}.chips{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}.chip{font-size:11px;padding:2px 7px;border-radius:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip span{color:var(--muted);margin-left:4px}
 </style>
 </head>
 <body>
@@ -352,10 +353,27 @@ function drawPanel(){const box=$("#panel");const n=cur.nodes.find(n=>n.id==sel);
   if(n.type=="trigger.chat")pb.append(el("div","help",`Chat: <b>${location.origin}/chat/${esc(n.params.path||"my-chat")}</b><br>Works while the workflow is switched on. To try it while off (after Save), open <a style="color:var(--accent)" target="_blank" href="/chat-test/${esc(n.params.path||"my-chat")}">/chat-test/${esc(n.params.path||"my-chat")}</a>.`));
   if(n.type=="note")return;
   if(n.type=="trigger.webhook")pb.append(el("div","help",`Address: <b>${location.origin}/webhook/${esc(n.params.path||"my-hook")}</b><br>Works while the workflow is switched on. To try it while off, use /webhook-test/ in place of /webhook/.`));
+  pickBox(n,pb);
   pb.append(el("div","help",'<br>Tip: put <b>{{ $json.field }}</b> anywhere to use the data of the item coming in. <b>{{ $("Step name").json.field }}</b> reads another step.'))}
 
 // Models the AI address offers (Ollama, Joy Engine or any OpenAI-style service), for the model boxes.
 function models(cred,url){const k=cred+"|"+url;models.c=models.c||{};if(!models.c[k])models.c[k]=api("GET","models?credential="+encodeURIComponent(cred)+"&url="+encodeURIComponent(url)).then(r=>r.models||[]).catch(()=>[]);return models.c[k]}
+let lastField=null;
+function before(id){const seen=[],q=[id];while(q.length){const t=q.shift();for(const e of cur.edges)if(e.to==t&&e.from!=id&&!seen.includes(e.from)){seen.push(e.from);q.push(e.from)}}return seen}
+function sample(n){if(n.pinned&&n.pinned.length)return n.pinned[0];const st=stepOf(n.id);if(!st)return null;const d=st[st.length-1].data||{};const l=Object.values(d).find(a=>a&&a.length);return l?l[0]:null}
+function paths(v,at,out,deep){if(out.length>=60)return;if(v&&typeof v=="object"&&deep<4){const ks=Array.isArray(v)?(v.length?[0]:[]):Object.keys(v);if(!ks.length&&at)out.push([at,v]);for(const key of ks)paths(v[key],at+(typeof key=="number"?"["+key+"]":/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)?"."+key:"["+JSON.stringify(key)+"]"),out,deep+1)}else if(at)out.push([at,v])}
+function putIn(text){const f=lastField;if(!f||!f.isConnected){navigator.clipboard?.writeText(text).then(()=>toast("Copied "+text+". Click a box first to put it straight in."),()=>toast(text));return}
+  const a=f.selectionStart??f.value.length,b=f.selectionEnd??a;f.value=f.value.slice(0,a)+text+f.value.slice(b);f.focus();try{f.selectionStart=f.selectionEnd=a+text.length}catch(e){}f.dispatchEvent(new Event("input"));f.dispatchEvent(new Event("change"))}
+function pickBox(n,pb){if(n.type.startsWith("trigger."))return;const ups=before(n.id).map(id=>cur.nodes.find(x=>x.id==id)).filter(x=>x&&x.type!="note");if(!ups.length)return;
+  const direct=cur.edges.filter(e=>e.to==n.id).map(e=>e.from);const box=el("div","pick");box.id="pick";box.append(el("label","f","Data you can use"));let any=false;
+  pb.addEventListener("focusin",e=>{const t=e.target;if((t.tagName=="INPUT"&&t.type!="checkbox"&&t.type!="number"&&!t.readOnly&&t.id!="nn")||t.tagName=="TEXTAREA")lastField=t});
+  for(const u of ups){const it=sample(u);if(it==null)continue;const out=[];paths(it,"",out,0);if(!out.length)continue;any=true;const one=direct.length==1&&direct[0]==u.id;
+    const d=el("details");if(one||ups.length==1)d.open=true;d.append(el("summary",null,esc(u.name)+(one?" (the step before)":"")));const row=el("div","chips");
+    for(const[at,val]of out){const ex=one?"{{ $json"+at+" }}":'{{ $("'+u.name.replace(/"/g,'\\"')+'").json'+at+" }}";const c=el("button","chip",esc(at.replace(/^\./,""))+' <span>'+esc(String(typeof val=="object"?JSON.stringify(val):val).slice(0,28))+"</span>");c.title=ex;c.dataset.ex=ex;c.onmousedown=e=>e.preventDefault();c.onclick=()=>putIn(ex);row.append(c)}
+    d.append(row);box.append(d)}
+  if(!any)box.append(el("div","help","Run the workflow once (or pin test data on a step). The fields of the steps before this one then show here, and a click puts one into the box you are typing in."));
+  else box.append(el("div","help","Click a box above, then click a field here to put it in. The grey words are what it held in the last run."));
+  pb.append(box)}
 async function runNow(){if(!cur)return;if(!(await save()))return;const b=$("#runbtn");b.disabled=true;const bar=$("#runbar");bar.style.display="block";bar.innerHTML="Running...";
   try{const r=await api("POST","workflows/"+cur.id+"/run",{draft:true});await follow(r.run)}catch(e){fail(e);bar.style.display="none"}b.disabled=false}
 async function follow(id){const bar=$("#runbar");let run;for(;;){run=await api("GET","runs/"+id);lastRun=run;draw();if(!["running","queued"].includes(run.status))break;bar.style.display="block";bar.innerHTML=`Running... <button onclick="api('POST','runs/${id}/stop')">Stop</button>`;await new Promise(z=>setTimeout(z,350))}
