@@ -372,6 +372,26 @@ run (or their pinned test data), each with what it held. Click a box, then click
 right expression is put in at the cursor: `{{ $json.customer.email }}` for the step just before,
 `{{ $("Step name").json.total }}` for an earlier one. Nothing to remember or type.
 
+### Approve from a link, and runs that wait for a call
+
+**Approve from a phone.** "Wait for approval" can also send its question to a web address: the
+incoming webhook of a Slack, Teams or Discord channel, or a service of your own. The message
+carries a link to a small page with the question and two buttons, Approve and Decline, and room
+for a note. Anyone who has the link can answer; the link holds a key nobody can guess. Opening the
+page changes nothing (chat apps open links by themselves to show a preview); only a button answers,
+and only once. The question still shows under Approvals in Joy Flow as well.
+
+**Wait for a call.** Every run has its own address, `{{ $run.resume_url }}`. Give it out in an
+earlier step (in an email, to a payment service, to another workflow), then add a Wait step set to
+"this run's own address is called". The run is set aside, survives restarts, and carries on when
+the address is called; what the call carried arrives as `call` (`body`, `query`, `method`). "How
+long" becomes the longest it waits (0 = as long as it takes); after that the run goes on with
+`call.called` false.
+
+Both links start with this computer's own address, which only works on this computer. Put the
+address other people reach your Joy Flow at (a tunnel, a cloud workspace) in the variable
+`public_address` (or `JOYFLOW_PUBLIC_URL`) and the links use it.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

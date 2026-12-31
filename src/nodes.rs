@@ -186,11 +186,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "size", "label": "Items per round", "kind": "number", "default": 1}])),
             k("logic.wait", "Wait", "Logic", "Pauses before going on. Long waits are written down, so they carry on after a restart.", M, M, json!([
                 {"name": "seconds", "label": "How long", "kind": "number", "default": 5},
-                {"name": "unit", "label": "Unit", "kind": "choice", "options": ["seconds", "minutes", "hours", "days"], "default": "seconds"}])),
+                {"name": "unit", "label": "Unit", "kind": "choice", "options": ["seconds", "minutes", "hours", "days"], "default": "seconds"},
+                {"name": "until", "label": "Go on when", "kind": "choice", "options": ["the time has passed", "this run's own address is called"], "default": "the time has passed", "help": "Every run has its own address: {{ $run.resume_url }}. Give it out in an earlier step (in an email, a message, a call to another service). With the second choice the run then waits here until that address is called, and what the call carried arrives as call (body, query). \"How long\" is then the longest it waits (0 = as long as it takes); after that it goes on with call.called false."}])),
             k("logic.approve", "Wait for approval", "Logic", "Stops and asks you. The run carries on down Approved or Declined when you answer in Joy Flow, even after a restart.", M, &["approved", "declined"], json!([
                 {"name": "title", "label": "Question", "kind": "text", "default": "Approve this?"},
                 {"name": "message", "label": "Details", "kind": "long", "default": "{{ $json }}"},
                 {"name": "ask", "label": "Ask through", "kind": "choice", "options": ["Joy Flow's Approvals page", "Joy Guard (the desktop asks; waits up to an hour)"], "default": "Joy Flow's Approvals page"},
+                {"name": "send_to", "label": "Also send the question to this web address (optional)", "kind": "text", "default": "", "help": "For example the incoming-webhook address of a Slack, Teams or Discord channel, or a service of your own. It gets the question with a link to a small page where anyone who has the link can approve or decline, from a phone too. For the link to work away from this computer, put the address people reach this Joy Flow at in the variable public_address."},
                 {"name": "timeout_hours", "label": "Stop waiting after (hours, 0 = never)", "kind": "number", "default": 0},
                 {"name": "timeout_minutes", "label": "...plus minutes", "kind": "number", "default": 0},
                 {"name": "on_timeout", "label": "When nobody answered in time", "kind": "choice", "options": ["decline", "approve", "fail"], "default": "decline"}])),
@@ -702,7 +704,7 @@ pub fn approval_answer(id: &str, items: &[Value]) -> Option<Ports> {
     Some(vec![(port.to_string(), out)])
 }
 
-fn as_object(v: &Value) -> Value {
+pub fn as_object(v: &Value) -> Value {
     if v.is_object() {
         v.clone()
     } else {
@@ -1205,7 +1207,12 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             let on_timeout = text(&c.raw("on_timeout"));
             let now = crate::clock::now_ms();
             let (title, message) = (c.text("title", 0)?, c.text("message", 0)?);
-            let ask = json!({"id": id, "run": c.exec.run_id, "workflow_id": c.exec.wf["id"], "workflow_name": c.exec.wf["name"], "step": c.node["name"], "title": title, "message": message,
+            let key = crate::outside::key();
+            let send_to = c.text("send_to", 0)?.trim().to_string();
+            if !send_to.is_empty() {
+                crate::perms::net(c.exec, &send_to)?;
+            }
+            let ask = json!({"key": key, "link": crate::outside::answer_url(&id, &key), "id": id, "run": c.exec.run_id, "workflow_id": c.exec.wf["id"], "workflow_name": c.exec.wf["name"], "step": c.node["name"], "title": title, "message": message,
                 "items": c.items().iter().take(5).collect::<Vec<_>>(), "count": n, "asked": crate::clock::iso(now), "status": "waiting", "on_timeout": on_timeout, "expires": if hours > 0.0 { json!(now + (hours * 3_600_000.0) as i64) } else { Value::Null }});
             let guard = ["/bin/joy-guard", "/usr/bin/joy-guard"].into_iter().find(|p| Path::new(p).exists());
             if let (true, Some(guard)) = (text(&c.raw("ask")).starts_with("Joy Guard"), guard) {
@@ -1225,6 +1232,10 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             let file = store::home().join("approvals").join(format!("{id}.json"));
             store::write_json(&file, &ask)?;
             notify(&title, &format!("{} (answer in Joy Flow, under Approvals)", message.chars().take(160).collect::<String>()));
+            if !send_to.is_empty() {
+                // A question nobody was told about would wait for ever, so this fails the step.
+                crate::outside::tell(&send_to, &title, &message, &crate::outside::answer_url(&id, &key))?;
+            }
             if c.exec.depth == 0 && !c.exec.only && engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
                 c.exec.park = Some(json!({"kind": "approval", "id": id}));
                 return Ok(vec![]);
@@ -1250,6 +1261,13 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
                 _ => 1.0,
             };
             let ms = (c.num("seconds", 0)?.max(0.0) * unit * 1000.0).min(366.0 * 86_400_000.0) as u64;
+            if text(&c.raw("until")).starts_with("this run") {
+                if c.exec.depth != 0 || c.exec.only || !engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Waiting for a call only works in a whole run of a workflow while Joy Flow is running (joyflow serve), not in a single step, a workflow used as a step, or `joyflow run`.".into());
+                }
+                c.exec.park = Some(json!({"kind": "call", "until": if ms > 0 { json!(crate::clock::now_ms() + ms as i64) } else { Value::Null }}));
+                return Ok(vec![]);
+            }
             if ms >= 30_000 && c.exec.depth == 0 && !c.exec.only && engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
                 // Long waits are set aside on disk; the clock-work carries the run on when it is time.
                 c.exec.park = Some(json!({"kind": "wait", "until": crate::clock::now_ms() + ms as i64}));

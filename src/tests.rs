@@ -2506,3 +2506,24 @@ fn a_web_request_fetches_every_page() {
     busy.store(0, std::sync::atomic::Ordering::SeqCst);
     assert!(ask(json!({"url": "/busy", "wait_when_busy": false})).unwrap_err().contains("429"));
 }
+
+#[test]
+fn links_from_outside_need_their_key() {
+    let _h = test_home("outside");
+    use crate::outside::{base, key, resume_url, run_key, same};
+    // A run's key is the same each time it is worked out, and differs from another run's.
+    assert_eq!(run_key("r1"), run_key("r1"));
+    assert_ne!(run_key("r1"), run_key("r2"));
+    assert!(same(&run_key("r1"), &run_key("r1")) && !same(&run_key("r1"), &run_key("r2")) && !same("", "") && !same("abc", "abcd"));
+    assert_ne!(key(), key());
+    // The address people are given comes from the variable public_address when it is set.
+    assert!(base().starts_with("http://127.0.0.1:"));
+    store::write_json(&store::home().join("variables.json"), &json!({"public_address": "https://flows.example.com/"})).unwrap();
+    assert_eq!(resume_url("r1"), format!("https://flows.example.com/resume/r1?key={}", run_key("r1")));
+    // A step can read its run's address; waiting on it needs Joy Flow running.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("note", "data.set", json!({"fields": [{"name": "u", "value": "{{ $run.resume_url }}"}]})), ("hold", "logic.wait", json!({"until": "this run's own address is called"}))], &["start>note", "note>hold"]);
+    let (record, r) = go(w, vec![]);
+    assert!(r.unwrap_err().contains("only works in a whole run"));
+    let said = serde_json::to_string(&record["steps"][1]["data"]).unwrap();
+    assert!(said.contains("https://flows.example.com/resume/") && said.contains("?key="), "{said}");
+}

@@ -119,6 +119,7 @@ pub fn serve(port: u16, open: bool) -> Result<(), String> {
     crate::oauth::PORT.store(port, Ordering::Relaxed);
     let stale = store::close_stale_runs();
     engine::SERVING.store(true, Ordering::Relaxed);
+    crate::outside::set_port(port);
     let carried = engine::carry_on_stopped();
     eprintln!("joyflow: editor at http://127.0.0.1:{port}/  data in {}  up to {} runs at once{}", store::home().display(), engine::max_runs(), if stale > 0 { format!("  ({stale} runs were cut short last time, {carried} carry on)") } else { String::new() });
     std::thread::Builder::new().name("clock".into()).spawn(|| sched::run_forever()).map_err(|e| e.to_string())?;
@@ -167,6 +168,12 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
     }
     if let Some(rest) = path.strip_prefix("/form-test/").map(|r| (r, true)).or_else(|| path.strip_prefix("/form/").map(|r| (r, false))) {
         return form(stream, &req, rest.0, rest.1);
+    }
+    if let Some(id) = path.strip_prefix("/answer/") {
+        return answer(stream, &req, id.trim_matches('/'));
+    }
+    if let Some(id) = path.strip_prefix("/resume/") {
+        return resume(stream, &req, id.trim_matches('/'));
     }
     // Everything else is for this computer's own editor.
     let mut mine = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
@@ -810,6 +817,62 @@ pub fn form_fields(spec: &str) -> Vec<(String, String, String, bool, Vec<String>
 }
 
 /// A workflow's own form: GET shows it, POST starts a run with the answers.
+/// The small page behind an approval's link. Looking at it changes nothing (chat apps open
+/// links by themselves to show a preview); only pressing a button answers.
+fn answer(stream: &TcpStream, req: &Req, id: &str) {
+    let page = |title: &str, body: &str| format!("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=robots content=noindex><title>{}</title><style>body{{font:16px system-ui,sans-serif;background:#0f1320;color:#e8ebf5;display:flex;justify-content:center;padding:40px 16px}}main{{width:100%;max-width:520px;background:#181d2e;border:1px solid #2a3150;border-radius:14px;padding:28px}}h1{{font-size:22px;margin:0 0 6px}}p,small{{color:#aab1c9}}pre{{white-space:pre-wrap;word-break:break-word;background:#0f1320;border:1px solid #2a3150;border-radius:8px;padding:12px;max-height:320px;overflow:auto;font-size:13px}}textarea{{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a3150;background:#0f1320;color:inherit;font:inherit;min-height:70px}}button{{margin:16px 10px 0 0;padding:11px 22px;border:0;border-radius:8px;background:#2fbf71;color:#fff;font:inherit;font-weight:600;cursor:pointer}}button.no{{background:#d9534f}}</style></head><body><main>{}</main></body></html>", html(title), body);
+    let out = |status: u16, title: &str, body: &str| send(stream, status, "text/html; charset=utf-8", &[("Cache-Control".into(), "no-store".into()), ("Referrer-Policy".into(), "no-referrer".into())], page(title, body).as_bytes());
+    let sent: HashMap<String, String> = String::from_utf8_lossy(&req.body).split('&').filter(|x| !x.is_empty()).map(|x| x.split_once('=').unwrap_or((x, ""))).map(|(k, v)| (url_decode(k), url_decode(v))).collect();
+    let key = sent.get("key").or_else(|| req.query.get("key")).cloned().unwrap_or_default();
+    let file = store::home().join("approvals").join(format!("{id}.json"));
+    let found = if store::safe_id(id) { store::read_json(&file) } else { None };
+    // A wrong key and a question that is not there look the same from outside.
+    let Some(mut a) = found.filter(|a| crate::outside::same(&text(&a["key"]), &key)) else {
+        return out(404, "Nothing to answer here", "<h1>Nothing to answer here</h1><p>This link is not right, or the question was removed.</p>");
+    };
+    let head = format!("<h1>{}</h1><p>{} · {}</p>", html(&text(&a["title"])), html(&text(&a["workflow_name"])), html(&text(&a["step"])));
+    if a["status"] != "waiting" {
+        return out(200, "Already answered", &format!("{head}<p>This was answered already: <b>{}</b>.</p>", html(&text(&a["status"]))));
+    }
+    if req.method != "POST" {
+        return out(200, &text(&a["title"]), &format!("{head}<pre>{}</pre><form method=post><input type=hidden name=key value='{}'><textarea name=note placeholder='A note (optional)'></textarea><button name=answer value=approve>Approve</button><button class=no name=answer value=decline>Decline</button></form><small>Asked {}.</small>", html(&text(&a["message"])), html(&key), html(&text(&a["asked"]))));
+    }
+    let yes = match sent.get("answer").map(|s| s.as_str()) {
+        Some("approve") => true,
+        Some("decline") => false,
+        _ => return out(400, "Not answered", &format!("{head}<p>Press Approve or Decline.</p>")),
+    };
+    a["status"] = json!(if yes { "approved" } else { "declined" });
+    a["note"] = json!(sent.get("note").cloned().unwrap_or_default().chars().take(2000).collect::<String>());
+    a["decided"] = json!(crate::clock::iso(crate::clock::now_ms()));
+    a["through"] = json!("link");
+    if let Err(e) = store::write_json(&file, &a) {
+        return out(500, "Not saved", &format!("{head}<p>The answer could not be saved: {}</p>", html(&e)));
+    }
+    sched::tend_parked(crate::clock::now_ms());
+    out(200, "Thank you", &format!("{head}<p>Your answer was <b>{}</b>. The workflow carries on. You can close this page.</p>", if yes { "Approve" } else { "Decline" }))
+}
+
+/// A run's own address: calling it carries on the run whose Wait step is waiting for a call.
+fn resume(stream: &TcpStream, req: &Req, id: &str) {
+    let key = req.query.get("key").cloned().unwrap_or_default();
+    if !store::safe_id(id) || !crate::outside::same(&crate::outside::run_key(id), &key) {
+        return fail(stream, 404, "No run is waiting at this address.");
+    }
+    let file = store::home().join("parked").join(format!("{id}.json"));
+    let Some(parked) = store::read_json(&file).filter(|p| p["park"]["kind"] == "call") else {
+        return fail(stream, 409, "This run is not waiting for a call right now (it has not reached its Wait step yet, or it has gone on already).");
+    };
+    let call = crate::outside::call_item(&req.method, &req.query, &req.body);
+    let items = parked["inputs"]["main"].as_array().cloned().unwrap_or_default().iter().map(|it| {
+        let mut it = crate::nodes::as_object(it);
+        it["call"] = call.clone();
+        it
+    }).collect();
+    engine::carry_on(&file, &parked, vec![("main".to_string(), items)]);
+    reply(stream, 200, &json!({"ok": true, "run": id, "note": "The run carries on."}))
+}
+
 fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let rest = rest.trim_matches('/');
     let found = (if test { store::workflows() } else { crate::limits::live_workflows() }).into_iter().find_map(|w| {
