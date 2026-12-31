@@ -998,7 +998,34 @@ fn chat(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let item = json!({"message": message, "session": session, "history": history, "sent": crate::clock::iso(crate::clock::now_ms())});
     let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "chat".into(), data: vec![item], respond: Some(tx), depth: 0, resume: None });
     let mut keep = true;
-    let (ok, said) = match rx.recv_timeout(Duration::from_secs(limit + 5)) {
+    // The chat page asks for the answer as it is written: pieces go out as events while the
+    // run works, then one last event carries the same answer a plain call gets.
+    let streaming = body["stream"] == true;
+    let mut out = stream;
+    let first = if streaming {
+        let pieces = crate::live::open(&run);
+        let _ = out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n").and_then(|_| out.flush());
+        let until = std::time::Instant::now() + Duration::from_secs(limit + 5);
+        let mut end = Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        while std::time::Instant::now() < until {
+            if let Ok(a) = rx.try_recv() {
+                end = Ok(a);
+                break;
+            }
+            match pieces.recv_timeout(Duration::from_millis(40)) {
+                Ok(piece) => {
+                    let _ = out.write_all(format!("data: {}\n\n", json!({ "piece": piece })).as_bytes()).and_then(|_| out.flush());
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(40)),
+                Err(_) => {}
+            }
+        }
+        crate::live::close(&run);
+        end
+    } else {
+        rx.recv_timeout(Duration::from_secs(limit + 5))
+    };
+    let (ok, said) = match first {
         Ok(a) if a["status"] == 200 => {
             // A workflow that ends with remember: false (a message Guardrails blocked, say)
             // keeps that turn out of the talk, so it is not handed to a later run.
@@ -1022,7 +1049,14 @@ fn chat(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
         history.drain(..extra);
         store::write_json(&file, &Value::Array(history)).ok();
     }
-    reply(stream, 200, &json!({"ok": ok, "reply": said, "session": session, "run": run}))
+    let last = json!({"ok": ok, "reply": said, "session": session, "run": run});
+    if streaming {
+        let mut last = last;
+        last["done"] = json!(true);
+        let _ = out.write_all(format!("data: {last}\n\n").as_bytes()).and_then(|_| out.flush());
+        return;
+    }
+    reply(stream, 200, &last)
 }
 
 /// A plain call to the local service (the command line uses it): (status, body).

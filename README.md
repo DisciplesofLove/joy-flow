@@ -392,6 +392,16 @@ Both links start with this computer's own address, which only works on this comp
 address other people reach your Joy Flow at (a tunnel, a cloud workspace) in the variable
 `public_address` (or `JOYFLOW_PUBLIC_URL`) and the links use it.
 
+### Chat answers that appear as they are written
+
+On "Ask the local AI", switch on "In a chat, show the answer while it is being written". The
+workflow's chat page then shows the words as the model writes them instead of "Thinking..." until
+the end. A thinking model's reasoning stays hidden. When the run ends, what the workflow finally
+answers takes the place of the words shown, and tokens are counted as usual. Leave it off when a
+later step checks the answer (Guardrails, an approval): words already shown cannot be taken back.
+Your own page can do the same: POST `{"message": "...", "stream": true}` to the chat address and
+read the events (`{"piece": "..."}` while it writes, then one with `"done": true` and `reply`).
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

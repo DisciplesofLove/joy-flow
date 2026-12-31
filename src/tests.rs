@@ -2527,3 +2527,21 @@ fn links_from_outside_need_their_key() {
     let said = serde_json::to_string(&record["steps"][1]["data"]).unwrap();
     assert!(said.contains("https://flows.example.com/resume/") && said.contains("?key="), "{said}");
 }
+
+#[test]
+fn an_answer_in_the_making_hides_the_thinking() {
+    use crate::live::{close, open, say, shown};
+    assert_eq!(shown("Hello th"), "Hello th");
+    assert_eq!(shown("<thi"), "");
+    assert_eq!(shown("<think>let me see"), "");
+    assert_eq!(shown("<think>let me see</think>\nHello"), "Hello");
+    // Pieces reach whoever watches the run, and nobody else.
+    let rx = open("r-live");
+    say("r-live", "one");
+    say("r-other", "lost");
+    assert_eq!(rx.try_recv().unwrap(), "one");
+    assert!(rx.try_recv().is_err());
+    close("r-live");
+    say("r-live", "late");
+    assert!(rx.try_recv().is_err());
+}

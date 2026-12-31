@@ -273,6 +273,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "system", "label": "How it should behave", "kind": "long", "default": ""},
                 {"name": "json", "label": "Answer as data (JSON)", "kind": "yes", "default": false},
                 {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
+                {"name": "live", "label": "In a chat, show the answer while it is being written", "kind": "yes", "default": false, "help": "The person chatting sees the words appear as the model writes them, instead of waiting for the whole answer. When the run ends, what the workflow finally answers takes their place. Leave this off when a later step checks the answer (Guardrails, an approval): words already shown cannot be taken back."},
                 {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
                 {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": "", "help": "Any OpenAI-style address works. A remote address sends your text off this computer."},
                 {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
@@ -1939,6 +1940,12 @@ pub fn chat_url(typed: &str, cred: &Option<crate::creds::Auth>) -> String {
 }
 
 pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Value), String> {
+    chat_with(q, cred, None)
+}
+
+/// The same call; with `piece` the model is asked to answer as it writes, and each new part
+/// of the answer is handed over as it arrives.
+pub fn chat_with(q: &Chat, cred: &Option<crate::creds::Auth>, piece: Option<&dyn Fn(&str)>) -> Result<(String, Value), String> {
     let mut messages = Vec::new();
     if !q.system.trim().is_empty() || q.json {
         messages.push(json!({"role": "system", "content": format!("{}{}", q.system, if q.json { "\nAnswer with valid JSON only, no other words." } else { "" }).trim()}));
@@ -1953,6 +1960,10 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
     if q.json {
         body["response_format"] = json!({"type": "json_object"});
     }
+    if piece.is_some() {
+        body["stream"] = json!(true);
+        body["stream_options"] = json!({"include_usage": true});
+    }
     let url = &q.url;
     let req = sign(agent(url, Duration::from_secs_f64(q.timeout.max(5.0)))?.post(url).set("Content-Type", "application/json"), cred);
     let resp = match req.send_string(&body.to_string()) {
@@ -1961,7 +1972,40 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
         Err(ureq::Error::Status(code, r)) => return Err(format!("the AI answered {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>())),
         Err(e) => return Err(format!("can't reach the AI at {url}: {e}. Is a model installed and Joy Engine running?")),
     };
-    let v: Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("the AI's answer can't be read: {e}"))?;
+    let v: Value = match piece {
+        // Answers that come as they are written: one "data:" line per part.
+        Some(piece) if resp.content_type().contains("event-stream") => {
+            let (mut full, mut sent, mut last) = (String::new(), 0usize, json!({}));
+            for line in BufReader::new(resp.into_reader()).lines() {
+                let line = line.map_err(|e| format!("the AI's answer broke off: {e}"))?;
+                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+                if data == "[DONE]" {
+                    break;
+                }
+                let Ok(part) = serde_json::from_str::<Value>(data) else { continue };
+                if let Some(err) = part.get("error") {
+                    return Err(format!("the AI stopped with an error: {}", text(&err["message"])));
+                }
+                if let Some(add) = part["choices"][0]["delta"]["content"].as_str() {
+                    full.push_str(add);
+                    let shown = crate::live::shown(&full);
+                    if shown.len() > sent {
+                        piece(&shown[sent..]);
+                        sent = shown.len();
+                    }
+                }
+                if part["model"].is_string() {
+                    last["model"] = part["model"].clone();
+                }
+                if part["usage"].is_object() {
+                    last["usage"] = part["usage"].clone();
+                }
+            }
+            last["choices"] = json!([{"message": {"content": full}}]);
+            last
+        }
+        _ => serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("the AI's answer can't be read: {e}"))?,
+    };
     let answer = text(&v["choices"][0]["message"]["content"]);
     // Thinking models wrap their reasoning in <think> tags: leave it out.
     let answer = match answer.rfind("</think>") {
@@ -1978,8 +2022,12 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
 
 /// An AI call made for a run: refused once the run's allowance is used, and counted.
 pub fn chat_in(meter: &crate::usage::Meter, q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Value), String> {
+    chat_live(meter, q, cred, None)
+}
+
+pub fn chat_live(meter: &crate::usage::Meter, q: &Chat, cred: &Option<crate::creds::Auth>, piece: Option<&dyn Fn(&str)>) -> Result<(String, Value), String> {
     meter.allow()?;
-    let r = chat(q, cred)?;
+    let r = chat_with(q, cred, piece)?;
     meter.add(&r.1);
     Ok(r)
 }
@@ -2150,13 +2198,17 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
     let stop = c.exec.stop.clone();
     let meter = c.exec.ai.clone();
     let at_once = if jobs.iter().any(|j| !j.3.is_empty()) { 1 } else { c.num("at_once", 0)? as usize };
+    // Shown while it is written: only a plain answer to a single question, in a run someone watches.
+    let live = ty == "ai.ask" && jobs.len() == 1 && !jobs[0].0.json && truthy(&c.raw("live"));
+    let run_id = c.exec.run_id.clone();
+    let say = |piece: &str| crate::live::say(&run_id, piece);
     let done = engine::side_by_side(&jobs, at_once, &stop, |_, (q, into, item, memory, turns)| {
         let (answer, info) = if memory.is_empty() {
-            chat_in(&meter, q, &cred)?
+            chat_live(&meter, q, &cred, if live { Some(&say) } else { None })?
         } else {
             let mut q = q.clone();
             q.history = chat_memory(memory, *turns);
-            let (answer, info) = chat_in(&meter, &q, &cred)?;
+            let (answer, info) = chat_live(&meter, &q, &cred, if live { Some(&say) } else { None })?;
             remember_chat(memory, &q.prompt, &answer, *turns)?;
             (answer, info)
         };

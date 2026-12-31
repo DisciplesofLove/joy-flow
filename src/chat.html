@@ -28,7 +28,14 @@ let session=localStorage.getItem(key);if(!session){session=fresh();localStorage.
 function say(who,text,extra){const d=document.createElement("div");d.className="m "+who+(extra?" "+extra:"");d.textContent=text;log.append(d);log.scrollTop=log.scrollHeight;return d}
 async function load(){log.textContent="";if(hello)say("it",hello);try{const r=await fetch(location.pathname+"?history="+session);const h=await r.json();(h.history||[]).forEach(m=>say(m.role=="user"?"you":"it",m.content))}catch(e){}}
 async function send(){const text=t.value.trim();if(!text||go.disabled)return;t.value="";say("you",text);const w=say("it","Thinking...","wait");go.disabled=true;
-  try{const r=await fetch(location.pathname,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:text,session})});const a=await r.json();w.className="m it"+(a.ok?"":" bad");w.textContent=a.reply||"(no answer)"}
+  try{const r=await fetch(location.pathname,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:text,session,stream:true})});let a=null;
+    if((r.headers.get("content-type")||"").includes("event-stream")&&r.body){const rd=r.body.getReader(),dec=new TextDecoder();let buf="",live="";
+      for(;;){const{done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;
+        while((i=buf.indexOf("\n\n"))>=0){const ev=buf.slice(0,i);buf=buf.slice(i+2);if(!ev.startsWith("data:"))continue;let d;try{d=JSON.parse(ev.slice(5))}catch(e){continue}
+          if(d.done)a=d;else if(d.piece){live+=d.piece;w.className="m it";w.textContent=live;log.scrollTop=log.scrollHeight}}}
+      if(!a)throw new Error("cut off")}
+    else a=await r.json();
+    w.className="m it"+(a.ok?"":" bad");w.textContent=a.reply||"(no answer)"}
   catch(e){w.className="m it bad";w.textContent="The message could not be sent. Is Joy Flow still running?"}
   go.disabled=false;log.scrollTop=log.scrollHeight;t.focus()}
 document.getElementById("f").addEventListener("submit",e=>{e.preventDefault();send()});
