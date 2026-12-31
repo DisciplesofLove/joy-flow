@@ -2589,3 +2589,19 @@ fn a_backup_goes_into_one_file_and_comes_back() {
     assert_eq!((line("Engine")["ok"].as_bool(), d["ok"].as_bool()), (Some(false), Some(false)));
     drop(h);
 }
+
+#[test]
+fn a_form_can_have_pages_and_files() {
+    let f = crate::http::form_fields("name: Your name *\n--- Papers\ncv: Your CV (file) *\n---\nok: I agree (yes)");
+    assert_eq!(f.iter().map(|x| x.2.as_str()).collect::<Vec<_>>(), ["text", "page", "file", "page", "yes"]);
+    assert_eq!((f[1].1.as_str(), f[2].3, f[3].1.as_str()), ("Papers", true, ""));
+    let body = b"--XX\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAnn\r\n--XX\r\nContent-Disposition: form-data; name=\"cv\"; filename=\"a b.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\x00\r\n--X\xff\r\n--XX\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\n\r\n\r\n--XX--\r\n";
+    let parts = crate::http::multipart("multipart/form-data; boundary=XX", body);
+    assert_eq!(parts.len(), 3);
+    assert_eq!((parts[0].0.as_str(), parts[0].1.clone(), parts[0].3.as_slice()), ("name", None, &b"Ann"[..]));
+    // A file's bytes come through untouched, line breaks and all.
+    assert_eq!((parts[1].1.as_deref(), parts[1].2.as_str(), parts[1].3.as_slice()), (Some("a b.bin"), "application/octet-stream", &b"\x00\r\n--X\xff"[..]));
+    assert_eq!((parts[2].1.as_deref(), parts[2].3.len()), (Some(""), 0));
+    assert!(crate::http::multipart("multipart/form-data", body).is_empty());
+    assert!(crate::http::multipart("multipart/form-data; boundary=XX", b"--XX").is_empty());
+}

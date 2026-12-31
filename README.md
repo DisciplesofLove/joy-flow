@@ -415,6 +415,14 @@ read the events (`{"piece": "..."}` while it writes, then one with `"done": true
   whether the engine is running and is this version, waiting runs, failures in the last day, the
   local AI, Python, and the address other people can reach.
 
+### Forms with pages and files
+
+In a form's questions, a line of dashes (`---`, or `--- Page title`) starts a new page. The form
+then shows one page at a time with Back and Next, and checks a page's must-fill questions before
+going on. A question of kind `(file)` lets the person add a file: it is kept in Joy Flow's own
+`uploads` folder and the run gets `name`, `path`, `bytes` and `type`, ready for Read a file, an
+email attachment or an AI step. The whole form may carry at most 32 MB.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
