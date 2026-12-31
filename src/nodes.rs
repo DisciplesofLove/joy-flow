@@ -62,7 +62,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "path", "label": "Address ends with", "kind": "text", "default": "my-form", "help": "The form is at http://127.0.0.1:5670/form/ plus this."},
                 {"name": "title", "label": "Title", "kind": "text", "default": "Tell us"},
                 {"name": "intro", "label": "Words under the title", "kind": "text", "default": ""},
-                {"name": "fields", "label": "Questions (one per line: name: Label)", "kind": "long", "default": "name: Your name *\nemail: Email (email)\nmessage: Message (long)", "help": "Add * for a must-fill question. Kinds in brackets: (long) (email) (number) (date) (yes) or (pick: a, b, c)."},
+                {"name": "fields", "label": "Questions (one per line: name: Label)", "kind": "long", "default": "name: Your name *\nemail: Email (email)\nmessage: Message (long)", "help": "Add * for a must-fill question. Kinds in brackets: (long) (email) (number) (date) (yes) (file) or (pick: a, b, c). A line of dashes (---, or --- Page title) starts a new page with Back and Next. A file is kept in Joy Flow's uploads folder and the run gets its name, path, size and type (at most 32 MB for the whole form)."},
                 {"name": "button", "label": "Button", "kind": "text", "default": "Send"},
                 {"name": "thanks", "label": "Words shown after sending", "kind": "text", "default": "Thank you. Your answers were sent."}])),
             k("trigger.chat", "When a chat message arrives", "Start", "Gives the workflow its own chat page on this computer. Each message starts a run; what the workflow ends with is shown as the answer.", NONE, M, json!([

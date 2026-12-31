@@ -793,6 +793,11 @@ fn html(s: &str) -> String {
 pub fn form_fields(spec: &str) -> Vec<(String, String, String, bool, Vec<String>)> {
     let mut out = Vec::new();
     for line in spec.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        // A line of dashes starts a new page of the form; words after it are the page's title.
+        if line.starts_with("---") {
+            out.push(("_page".to_string(), line.trim_start_matches('-').trim().to_string(), "page".to_string(), false, Vec::new()));
+            continue;
+        }
         let (name, rest) = line.split_once(':').unwrap_or((line, line));
         let mut label = rest.trim().to_string();
         let must = label.contains('*');
@@ -804,7 +809,7 @@ pub fn form_fields(spec: &str) -> Vec<(String, String, String, bool, Vec<String>
                 kind = "pick".into();
                 picks = list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
                 label = label[..a].trim().to_string();
-            } else if ["long", "email", "number", "date", "yes"].contains(&k.as_str()) {
+            } else if ["long", "email", "number", "date", "yes", "file"].contains(&k.as_str()) {
                 kind = k;
                 label = label[..a].trim().to_string();
             }
@@ -891,27 +896,82 @@ fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     let fields = form_fields(&p("fields", "name: Your name"));
     let title = p("title", "Tell us");
     if req.method != "POST" {
-        let mut body = format!("<h1>{}</h1><p>{}</p><form method=post>", html(&title), html(&p("intro", "")));
+        let files = fields.iter().any(|f| f.2 == "file");
+        let paged = fields.iter().any(|f| f.2 == "page");
+        let mut body = format!("<h1>{}</h1><p>{}</p><form method=post{}>{}", html(&title), html(&p("intro", "")), if files { " enctype='multipart/form-data'" } else { "" }, if paged { "<section class=pg>" } else { "" });
         for (name, label, kind, must, picks) in &fields {
+            if kind == "page" {
+                body += &format!("</section><section class=pg>{}", if label.is_empty() { String::new() } else { format!("<h2>{}</h2>", html(label)) });
+                continue;
+            }
             let need = if *must { " required" } else { "" };
             body += &format!("<label for='{name}'>{}{}</label>", html(label), if *must { " *" } else { "" });
             body += &match kind.as_str() {
                 "long" => format!("<textarea id='{name}' name='{name}'{need}></textarea>"),
                 "yes" => format!("<input type=checkbox id='{name}' name='{name}' value='yes'>"),
+                "file" => format!("<input type=file id='{name}' name='{name}'{need}>"),
                 "pick" => format!("<select id='{name}' name='{name}'{need}>{}</select>", picks.iter().map(|o| format!("<option>{}</option>", html(o))).collect::<String>()),
                 k => format!("<input type='{k}' id='{name}' name='{name}'{need}>"),
             };
         }
-        body += &format!("<button type=submit>{}</button></form>", html(&p("button", "Send")));
+        if paged {
+            // One page at a time, with Back and Next; a page's must-fill questions are checked
+            // before going on. Without scripts every page simply shows, one under the other.
+            body += &format!("</section><div id=nav><button type=button id=bk>Back</button><span id=pn></span><button type=button id=nx>Next</button><button type=submit id=sb>{}</button></div></form><script>(()=>{{const P=[...document.querySelectorAll('section.pg')].filter(s=>s.children.length),g=i=>document.getElementById(i);let at=0;document.querySelectorAll('section.pg').forEach(s=>{{if(!s.children.length)s.remove()}});const show=()=>{{P.forEach((s,i)=>s.style.display=i==at?'':'none');g('bk').style.visibility=at?'visible':'hidden';g('nx').style.display=at<P.length-1?'':'none';g('sb').style.display=at==P.length-1?'':'none';g('pn').textContent='Page '+(at+1)+' of '+P.length}};const ok=()=>[...P[at].querySelectorAll('input,textarea,select')].every(e=>e.reportValidity());g('nx').onclick=()=>{{if(ok()){{at++;show();scrollTo(0,0)}}}};g('bk').onclick=()=>{{at--;show()}};document.forms[0].addEventListener('keydown',e=>{{if(e.key=='Enter'&&e.target.tagName!='TEXTAREA'&&at<P.length-1){{e.preventDefault();g('nx').click()}}}});show()}})()</script><style>h2{{font-size:17px;margin:18px 0 0}}#nav{{display:flex;align-items:center;gap:12px}}#nav span{{color:#aab1c9;flex:1;text-align:center;margin-top:20px}}#bk{{background:#2a3150}}</style>", html(&p("button", "Send")));
+        } else {
+            body += &format!("<button type=submit>{}</button></form>", html(&p("button", "Send")));
+        }
         return send(stream, 200, "text/html; charset=utf-8", &[], page(&title, &body).as_bytes());
     }
-    let sent: HashMap<String, String> = if req.headers.get("content-type").map(|c| c.contains("json")).unwrap_or(false) {
+    let kind_sent = req.headers.get("content-type").cloned().unwrap_or_default();
+    let mut uploads: HashMap<String, (String, String, Vec<u8>)> = HashMap::new();
+    let sent: HashMap<String, String> = if kind_sent.contains("json") {
         serde_json::from_slice::<Value>(&req.body).ok().and_then(|v| v.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), text(v))).collect())).unwrap_or_default()
+    } else if kind_sent.starts_with("multipart/form-data") {
+        let mut words = HashMap::new();
+        for (name, file, kind, data) in multipart(&kind_sent, &req.body) {
+            match file {
+                Some(f) if !f.is_empty() => {
+                    uploads.insert(name, (f, kind, data));
+                }
+                Some(_) => {}
+                None => {
+                    words.insert(name, String::from_utf8_lossy(&data).to_string());
+                }
+            }
+        }
+        words
     } else {
         String::from_utf8_lossy(&req.body).split('&').filter(|x| !x.is_empty()).map(|x| x.split_once('=').unwrap_or((x, ""))).map(|(k, v)| (url_decode(k), url_decode(v))).collect()
     };
     let mut item = serde_json::Map::new();
+    let folder = store::home().join("uploads").join(store::new_id("u"));
     for (name, label, kind, must, _) in &fields {
+        if kind == "page" {
+            continue;
+        }
+        if kind == "file" {
+            // The file is kept in Joy Flow's own uploads folder; the run gets where it is.
+            let Some((given, mime, data)) = uploads.remove(name) else {
+                if *must {
+                    return send(stream, 400, "text/html; charset=utf-8", &[], page(&title, &format!("<h1>{}</h1><p>Please add a file for: {}. Go back and try again.</p>", html(&title), html(label))).as_bytes());
+                }
+                item.insert(name.clone(), Value::Null);
+                continue;
+            };
+            // Only the name's last part, and only plain characters, reach the disk.
+            let last = given.rsplit(['/', '\\']).next().unwrap_or("");
+            let mut safe: String = last.chars().map(|c| if c.is_alphanumeric() || ['.', '-', '_', ' '].contains(&c) { c } else { '_' }).take(120).collect();
+            if safe.trim_matches(['.', ' ']).is_empty() {
+                safe = "file".into();
+            }
+            let to = folder.join(format!("{name}-{}", safe.trim_start_matches('.')));
+            if let Err(e) = store::write_whole(&to, &data) {
+                return send(stream, 500, "text/html; charset=utf-8", &[], page(&title, &format!("<h1>{}</h1><p>The file could not be kept: {}</p>", html(&title), html(&e))).as_bytes());
+            }
+            item.insert(name.clone(), json!({"name": last, "path": to.to_string_lossy(), "bytes": data.len(), "type": mime}));
+            continue;
+        }
         let v = sent.get(name).cloned().unwrap_or_default();
         if *must && v.trim().is_empty() {
             return send(stream, 400, "text/html; charset=utf-8", &[], page(&title, &format!("<h1>{}</h1><p>Please fill in: {}. Go back and try again.</p>", html(&title), html(label))).as_bytes());
@@ -928,6 +988,37 @@ fn form(stream: &TcpStream, req: &Req, rest: &str, test: bool) {
     }
     let run = engine::spawn(Start { workflow: wf, trigger: node["id"].as_str().map(String::from), mode: "form".into(), data: vec![Value::Object(item)], ..Default::default() });
     send(stream, 200, "text/html; charset=utf-8", &[("X-Joy-Run".into(), run)], page(&title, &format!("<h1>{}</h1><p>{}</p>", html(&title), html(&p("thanks", "Thank you.")))).as_bytes());
+}
+
+/// The parts of a form sent with files: (field, file name if it is a file, its type, bytes).
+pub fn multipart(content_type: &str, body: &[u8]) -> Vec<(String, Option<String>, String, Vec<u8>)> {
+    let Some(b) = content_type.split(';').map(str::trim).find_map(|p| p.strip_prefix("boundary=")).map(|b| b.trim_matches('"')) else { return Vec::new() };
+    let mark = format!("--{b}").into_bytes();
+    let find = |hay: &[u8], needle: &[u8], from: usize| -> Option<usize> { if needle.is_empty() || hay.len() < needle.len() { None } else { (from..=hay.len() - needle.len()).find(|i| &hay[*i..*i + needle.len()] == needle) } };
+    let mut out = Vec::new();
+    let Some(mut at) = find(body, &mark, 0) else { return out };
+    loop {
+        at += mark.len();
+        if body[at..].starts_with(b"--") {
+            break;
+        }
+        let Some(end) = find(body, &mark, at) else { break };
+        // A part: its own header lines, an empty line, then the bytes (a line break closes them).
+        let part = &body[at..end];
+        let part = part.strip_prefix(b"\r\n").unwrap_or(part);
+        let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+        if let Some(cut) = find(part, b"\r\n\r\n", 0) {
+            let head = String::from_utf8_lossy(&part[..cut]).to_string();
+            let value = |line: &str, key: &str| line.split(';').map(str::trim).find_map(|p| p.strip_prefix(&format!("{key}=")).map(|v| v.trim_matches('"').to_string()));
+            let disp = head.lines().find(|l| l.to_lowercase().starts_with("content-disposition:")).unwrap_or("");
+            let kind = head.lines().find(|l| l.to_lowercase().starts_with("content-type:")).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+            if let Some(name) = value(disp, "name") {
+                out.push((name, value(disp, "filename"), kind, part[cut + 4..].to_vec()));
+            }
+        }
+        at = end;
+    }
+    out
 }
 
 /// The words of a run's result that a chat shows: the named field, else the first usual one.

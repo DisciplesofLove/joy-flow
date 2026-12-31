@@ -93,3 +93,55 @@ pub fn call_item(method: &str, query: &std::collections::HashMap<String, String>
     let body = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| if body.is_empty() { Value::Null } else { json!(String::from_utf8_lossy(body)) });
     json!({"called": true, "method": method, "query": q, "body": body})
 }
+
+/// What is sent about a finished run: when, how long, how it ended, and each step's name,
+/// kind, time and item counts. The data the steps worked on is left out; it stays here.
+pub fn run_summary(record: &Value) -> Value {
+    let steps: Vec<Value> = record["steps"].as_array().into_iter().flatten().map(|s| json!({"name": s["name"], "type": s["type"], "ms": s["ms"], "items_in": s["items_in"], "out": s["out"], "error": s["error"]})).collect();
+    json!({"from": "Joy Flow", "run": record["id"], "workflow_id": record["workflow_id"], "workflow": record["workflow_name"], "mode": record["mode"], "status": record["status"], "started": record["started"], "finished": record["finished"], "ms": record["ms"], "error": record["error"], "ai": record["ai"], "steps": steps})
+}
+
+/// Sends a finished run's summary to the address in the variable `runs_to`, if there is one
+/// (`runs_to_only` set to "failed" sends failures only). It is sent from a thread of its own
+/// and tried three times, so a slow or absent listener never holds a run up.
+pub fn tell_run(record: &Value) {
+    let vars = store::variables();
+    let url = text(&vars["runs_to"]).trim().to_string();
+    if url.is_empty() || url == "null" || !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    if text(&vars["runs_to_only"]).trim() == "failed" && record["status"] != "error" {
+        return;
+    }
+    let body = run_summary(record).to_string();
+    let header = text(&vars["runs_to_header"]);
+    // From the command line the program is about to end, so the record goes out before it does, once.
+    let serving = crate::engine::SERVING.load(Ordering::Relaxed);
+    let work = move || {
+        for attempt in 0..if serving { 3u64 } else { 1 } {
+            let Ok(agent) = crate::nodes::agent(&url, std::time::Duration::from_secs(15)) else { return };
+            let mut req = agent.post(&url).set("Content-Type", "application/json");
+            // "Name: value", for a listener that wants a key.
+            if let Some((k, v)) = header.split_once(':') {
+                if !k.trim().is_empty() && k != "null" {
+                    req = req.set(k.trim(), v.trim());
+                }
+            }
+            match req.send_string(&body) {
+                Ok(_) => return,
+                Err(ureq::Error::Status(code, _)) if code < 500 && code != 429 => {
+                    eprintln!("joyflow: {url} answered {code} to a run record; not sent again");
+                    return;
+                }
+                Err(_) if serving => std::thread::sleep(std::time::Duration::from_secs(2 + attempt * 5)),
+                Err(_) => {}
+            }
+        }
+        eprintln!("joyflow: a run record could not be sent to {url}");
+    };
+    if serving {
+        std::thread::spawn(work);
+    } else {
+        work();
+    }
+}

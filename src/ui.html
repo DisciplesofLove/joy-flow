@@ -101,6 +101,7 @@ textarea.code{min-height:220px;white-space:pre;tab-size:2}
 #top{overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}#top>*{flex:none}#top button,#top .switch{white-space:nowrap}#top .sp{flex:1 1 0;min-width:0}#name{min-width:120px;flex:0 1 340px}
 @media(max-width:1250px){#top{gap:5px;padding:0 8px}#top button{padding:6px 8px}#side{width:200px}#palette{width:190px}}
 @media(max-width:900px){#side{width:150px}#palette{width:150px}#panel{position:absolute;right:0;top:54px;bottom:0;z-index:5;box-shadow:-8px 0 24px #0008}#main{position:relative}}
+.diff{margin:6px 0;padding-left:18px;font-size:13px}.diff li{margin:3px 0}.diff .add{color:var(--ok)}.diff .del{color:var(--bad)}.diff s{color:var(--dim)}
 </style>
 </head>
 <body>
@@ -417,9 +418,26 @@ async function showApprovals(){try{const all=await api("GET","approvals");const 
   <div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
   const answer=async(id,approve)=>{try{await api("POST","approvals/"+id,{approve,note:document.querySelector(`[data-note="${id}"]`).value});toast(approve?"Approved. The run carries on.":"Declined.");status();showApprovals()}catch(e){fail(e)}};
   document.querySelectorAll("#mbody [data-ok]").forEach(b=>b.onclick=()=>answer(b.dataset.ok,true));document.querySelectorAll("#mbody [data-no]").forEach(b=>b.onclick=()=>answer(b.dataset.no,false))}catch(e){fail(e)}}
+function diffWf(a,b){const out=[],sh=v=>{const t=typeof v=="string"?v:JSON.stringify(v);return esc(t===undefined?"(nothing)":t.length>70?t.slice(0,70)+"...":t)},same=(x,y)=>JSON.stringify(x??null)==JSON.stringify(y??null);
+  if(a.name!=b.name)out.push(["chg",`Name: <s>${sh(a.name)}</s> is now <b>${sh(b.name)}</b>`]);
+  const am=new Map((a.nodes||[]).map(n=>[n.id,n])),bm=new Map((b.nodes||[]).map(n=>[n.id,n])),nm=(m,id)=>esc(m.get(id)?.name||id),kind=n=>esc(kmap[n.type]?.label||n.type);
+  for(const n of b.nodes||[])if(!am.has(n.id))out.push(["add",`Step added: <b>${esc(n.name)}</b> (${kind(n)})`]);
+  for(const n of a.nodes||[])if(!bm.has(n.id))out.push(["del",`Step removed: <b>${esc(n.name)}</b> (${kind(n)})`]);
+  for(const n of b.nodes||[]){const o=am.get(n.id);if(!o)continue;const ch=[];if(o.name!=n.name)ch.push(`renamed from <s>${esc(o.name)}</s>`);if(o.type!=n.type)ch.push(`kind was ${kind(o)}, is ${kind(n)}`);
+    for(const key of new Set([...Object.keys(o.params||{}),...Object.keys(n.params||{})]))if(!same((o.params||{})[key],(n.params||{})[key]))ch.push(`${esc(kmap[n.type]?.params.find(f=>f.name==key)?.label||key)}: <s>${sh((o.params||{})[key])}</s> is now <b>${sh((n.params||{})[key])}</b>`);
+    for(const[key,label]of[["disabled","skipped"],["on_error","if it fails"],["retry","tries"],["pinned","pinned test data"]])if(!same(o[key],n[key]))ch.push(`${label} changed`);
+    if(ch.length)out.push(["chg",`Step <b>${esc(n.name)}</b>: ${ch.join("; ")}`])}
+  const ek=e=>[e.from,e.out||"main",e.to,e.in||"main"].join("\u0001"),ae=new Set((a.edges||[]).map(ek)),be=new Set((b.edges||[]).map(ek)),line=(e,ma,mb)=>`<b>${nm(ma,e.from)}</b>${(e.out||"main")!="main"?" ("+esc(e.out)+")":""} to <b>${nm(mb,e.to)}</b>`;
+  for(const e of b.edges||[])if(!ae.has(ek(e)))out.push(["add","Connected: "+line(e,bm,bm)]);
+  for(const e of a.edges||[])if(!be.has(ek(e)))out.push(["del","Disconnected: "+line(e,am,am)]);
+  const as=a.settings||{},bs=b.settings||{};for(const key of new Set([...Object.keys(as),...Object.keys(bs)]))if(!same(as[key],bs[key]))out.push(["chg",`Setting ${esc(key)}: <s>${sh(as[key])}</s> is now <b>${sh(bs[key])}</b>`]);
+  if(!same(a.tests,b.tests))out.push(["chg","The saved tests changed"]);
+  return out}
 async function showHistory(){if(!cur)return;try{const h=await api("GET","workflows/"+cur.id+"/history");
   modal(`<h3 style="margin-top:0">Earlier versions of '${esc(cur.name)}'</h3><div class="help">Every save that changed the steps keeps the version before it (the last 50). Bringing one back keeps today's version in this list too.</div>${h.length?"":"<div class='help' style='margin:14px 0'>No earlier versions yet.</div>"}
-  <table>${h.map(v=>`<tr><td>${esc(new Date(v.saved).toLocaleString())}</td><td>${esc(v.name)}</td><td>${v.steps} steps</td><td style="text-align:right"><button data-v="${v.version}">Bring back</button></td></tr>`).join("")}</table><div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  <table>${h.map(v=>`<tr><td>${esc(new Date(v.saved).toLocaleString())}</td><td>${esc(v.name)}</td><td>${v.steps} steps</td><td style="text-align:right;white-space:nowrap"><button data-d="${v.version}">What changed</button> <button data-v="${v.version}">Bring back</button></td></tr>`).join("")}</table><div id="hdiff"></div><div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  document.querySelectorAll("#mbody [data-d]").forEach(b=>b.onclick=async()=>{try{const o=await api("GET","workflows/"+cur.id+"/history/"+b.dataset.d);const d=diffWf(o,cur);const when=new Date(o.updated).toLocaleString();
+    $("#hdiff").innerHTML=`<label class="f">From the version of ${esc(when)} to what is on the canvas now</label>`+(d.length?"<ul class='diff'>"+d.map(l=>`<li class="${l[0]}">${l[1]}</li>`).join("")+"</ul>":"<div class='help'>Nothing differs: the steps, connections and settings are the same.</div>")}catch(e){fail(e)}});
   document.querySelectorAll("#mbody [data-v]").forEach(b=>b.onclick=async()=>{try{if(dirty)await save();cur=await api("POST","workflows/"+cur.id+"/history/"+b.dataset.v+"/restore",{});sel=null;lastRun=null;dirty=false;$("#dirty").textContent="";resetHist();closeModal();draw();fit();loadList();toast("That version is back.")}catch(e){fail(e)}})}catch(e){fail(e)}}
 async function explainRun(id){modal(`<h3 style="margin-top:0">Why did it fail?</h3><div id="ex" class="help">Asking the AI on this computer...</div><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end"><button onclick="closeModal()">Close</button><button class="primary" id="exf" style="display:none">&#10024; Apply the fix</button></div>`);
   try{const r=await api("POST","runs/"+id+"/explain",{});$("#ex").innerHTML=`<pre style="font-family:inherit;font-size:14px">${esc(r.explanation)}</pre>`;if(r.fix){const b=$("#exf");b.style.display="";b.onclick=()=>{cur.nodes=r.fix.nodes;cur.edges=r.fix.edges;touch();closeModal();draw();toast("The fix is on the canvas, not saved yet. Look it over, then Run.")}}}catch(e){$("#ex").textContent=e.message;$("#ex").style.color="var(--bad)"}}
