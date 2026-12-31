@@ -132,7 +132,7 @@ impl Scope for ItemScope<'_> {
             "nowLocal" => json!(crate::clock::iso_local(crate::clock::now_ms())),
             "timestamp" => json!(crate::clock::now_ms() / 1000),
             "today" => json!(crate::clock::format(crate::clock::now_ms(), "%Y-%m-%d")),
-            "run" => json!({"id": e.run_id, "mode": e.mode}),
+            "run" => json!({"id": e.run_id, "mode": e.mode, "resume_url": crate::outside::resume_url(&e.run_id)}),
             "workflow" => json!({"id": e.wf["id"], "name": e.wf["name"]}),
             _ => Value::Null,
         }

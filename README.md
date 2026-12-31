@@ -349,6 +349,72 @@ Changing a workflow that is switched on changes what runs, at once. A workflow t
 - The settings window offers "Throw away the changes since the last publish" (`POST /api/workflows/ID/unpublish`), which puts the draft back to the live copy. Every published copy that a later save replaces is also in History.
 - Unticking the box makes the draft what runs again, at once.
 
+### Web requests that fetch every page
+
+Most services hand out a long list a page at a time. The Web request step can fetch all of it and
+give back one list. Under "When the answer comes in pages" pick how the service pages:
+
+- follow the next link (the answer's `Link` header, or a place in the body you name, such as `next`)
+- count pages: 1, 2, 3...
+- skip what was read (offset)
+- use the cursor the answer gives (name the place, such as `paging.next_cursor`)
+
+"Where the list is in the answer" names the list (`data`, `results.items`); leave it empty when the
+body is the list. The answer then has `body` (every row), `pages` (how many were fetched) and `more`
+(true when "stop after this many" cut it short). A next link is only followed on the computer the
+first page came from. When a service answers 429 (slow down), the step waits as long as the service
+asks, at most a minute, and tries again up to three times; `waited_for_service` says how often.
+
+### Pick data by clicking
+
+A step's Settings now end with "Data you can use": the fields the steps before it gave in the last
+run (or their pinned test data), each with what it held. Click a box, then click a field, and the
+right expression is put in at the cursor: `{{ $json.customer.email }}` for the step just before,
+`{{ $("Step name").json.total }}` for an earlier one. Nothing to remember or type.
+
+### Approve from a link, and runs that wait for a call
+
+**Approve from a phone.** "Wait for approval" can also send its question to a web address: the
+incoming webhook of a Slack, Teams or Discord channel, or a service of your own. The message
+carries a link to a small page with the question and two buttons, Approve and Decline, and room
+for a note. Anyone who has the link can answer; the link holds a key nobody can guess. Opening the
+page changes nothing (chat apps open links by themselves to show a preview); only a button answers,
+and only once. The question still shows under Approvals in Joy Flow as well.
+
+**Wait for a call.** Every run has its own address, `{{ $run.resume_url }}`. Give it out in an
+earlier step (in an email, to a payment service, to another workflow), then add a Wait step set to
+"this run's own address is called". The run is set aside, survives restarts, and carries on when
+the address is called; what the call carried arrives as `call` (`body`, `query`, `method`). "How
+long" becomes the longest it waits (0 = as long as it takes); after that the run goes on with
+`call.called` false.
+
+Both links start with this computer's own address, which only works on this computer. Put the
+address other people reach your Joy Flow at (a tunnel, a cloud workspace) in the variable
+`public_address` (or `JOYFLOW_PUBLIC_URL`) and the links use it.
+
+### Chat answers that appear as they are written
+
+On "Ask the local AI", switch on "In a chat, show the answer while it is being written". The
+workflow's chat page then shows the words as the model writes them instead of "Thinking..." until
+the end. A thinking model's reasoning stays hidden. When the run ends, what the workflow finally
+answers takes the place of the words shown, and tokens are counted as usual. Leave it off when a
+later step checks the answer (Guardrails, an approval): words already shown cannot be taken back.
+Your own page can do the same: POST `{"message": "...", "stream": true}` to the chat address and
+read the events (`{"piece": "..."}` while it writes, then one with `"done": true` and `reply`).
+
+### Backup, restore and a health check
+
+- `joyflow backup [FILE] [--with-runs]` writes everything Joy Flow keeps (workflows, tables,
+  connections, keys, plug-ins, chats, waiting runs) into one file. Run history is left out unless
+  you add `--with-runs`. The file holds your saved connections and keys, so keep it to yourself.
+- `joyflow restore FILE` puts a backup into the data folder. A file that is already there is never
+  replaced, so restoring twice or into a folder in use loses nothing; to go back to a backup
+  exactly, restore into an empty folder (`JOYFLOW_HOME`).
+- `joyflow doctor` (and a click on the "Engine ready" line in the editor, or `GET /api/doctor`)
+  says in plain words what works and what does not: the data folder, damaged workflow files,
+  whether the engine is running and is this version, waiting runs, failures in the last day, the
+  local AI, Python, and the address other people can reach.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

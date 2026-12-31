@@ -30,6 +30,7 @@ mod agent;
 mod apps;
 mod browser;
 mod code;
+mod backup;
 mod build;
 mod cases;
 mod clock;
@@ -50,6 +51,8 @@ mod nodes;
 mod oauth;
 mod openapi;
 mod pack;
+mod live;
+mod outside;
 mod paid;
 mod peer;
 mod perms;
@@ -537,6 +540,45 @@ fn real_main() -> Result<(), String> {
             println!("{}", expr::eval(&arg(1)?, &S(item))?);
             Ok(())
         }
+        "backup" => {
+            let with_runs = args.iter().any(|a| a == "--with-runs");
+            let file = args.iter().skip(1).find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| format!("joyflow-backup-{}.json", clock::format(clock::now_ms(), "%Y-%m-%d-%H%M")));
+            let r = backup::make(&store::home(), std::path::Path::new(&file), with_runs)?;
+            println!("Backed up {} files ({} KB) to {}", r["files"], r["bytes"].as_u64().unwrap_or(0) / 1024 + 1, expr::text(&r["file"]));
+            if !with_runs {
+                println!("Run history was left out; add --with-runs to keep it too.");
+            }
+            if r["holds_secrets"] == true {
+                println!("The file holds your saved connections and keys. Keep it where only you can read it.");
+            }
+            Ok(())
+        }
+        "restore" => {
+            let r = backup::restore(std::path::Path::new(&arg(1)?), &store::home())?;
+            println!("Restored {} files into {} (backup made {})", r["restored"], expr::text(&r["into"]), expr::text(&r["made"]));
+            let kept = r["already_there"].as_array().map(|a| a.len()).unwrap_or(0);
+            if kept > 0 {
+                println!("{kept} files were already there and were left as they are. To restore over them, restore into an empty data folder (JOYFLOW_HOME).");
+            }
+            for f in r["refused"].as_array().into_iter().flatten() {
+                println!("Left out (not a plain path inside the data folder): {}", expr::text(f));
+            }
+            println!("Restart Joy Flow so it reads the restored files.");
+            Ok(())
+        }
+        "doctor" => {
+            let d = backup::doctor(port(&args));
+            for c in d["checks"].as_array().into_iter().flatten() {
+                let mark = match c["ok"].as_bool() {
+                    Some(true) => "ok  ",
+                    Some(false) => "FIX ",
+                    None => "note",
+                };
+                println!("{mark}  {:<26}{}", expr::text(&c["check"]), expr::text(&c["note"]));
+            }
+            println!("\n{}", if d["ok"] == true { "Everything needed is working.".to_string() } else { format!("{} thing(s) to fix, marked FIX above.", d["problems"]) });
+            if d["ok"] == true { Ok(()) } else { Err("the health check found something to fix".into()) }
+        }
         "status" => {
             let (_, body) = http::call(port(&args), "GET", "/api/status", None)?;
             println!("{body}");
@@ -558,6 +600,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
+            println!("  joyflow backup [FILE] [--with-runs] | restore FILE | doctor   everything in one file, back again, and a health check");
             println!("  joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]");
             println!("  joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy");
             println!("  joyflow steps                       the kinds of step");

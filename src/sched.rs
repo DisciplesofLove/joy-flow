@@ -112,6 +112,7 @@ pub fn tend_parked(now: i64) -> usize {
         let items = parked["inputs"]["main"].as_array().cloned().unwrap_or_default();
         let ports = match parked["park"]["kind"].as_str().unwrap_or("") {
             "wait" if parked["park"]["until"].as_i64().unwrap_or(0) <= now => Some(vec![("main".to_string(), items)]),
+            "call" if parked["park"]["until"].as_i64().map(|u| u <= now).unwrap_or(false) => Some(vec![("main".to_string(), items.iter().map(|it| { let mut it = nodes::as_object(it); it["call"] = serde_json::json!({"called": false}); it }).collect())]),
             "approval" => nodes::approval_answer(parked["park"]["id"].as_str().unwrap_or(""), &items),
             _ => None,
         };

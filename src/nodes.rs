@@ -186,11 +186,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "size", "label": "Items per round", "kind": "number", "default": 1}])),
             k("logic.wait", "Wait", "Logic", "Pauses before going on. Long waits are written down, so they carry on after a restart.", M, M, json!([
                 {"name": "seconds", "label": "How long", "kind": "number", "default": 5},
-                {"name": "unit", "label": "Unit", "kind": "choice", "options": ["seconds", "minutes", "hours", "days"], "default": "seconds"}])),
+                {"name": "unit", "label": "Unit", "kind": "choice", "options": ["seconds", "minutes", "hours", "days"], "default": "seconds"},
+                {"name": "until", "label": "Go on when", "kind": "choice", "options": ["the time has passed", "this run's own address is called"], "default": "the time has passed", "help": "Every run has its own address: {{ $run.resume_url }}. Give it out in an earlier step (in an email, a message, a call to another service). With the second choice the run then waits here until that address is called, and what the call carried arrives as call (body, query). \"How long\" is then the longest it waits (0 = as long as it takes); after that it goes on with call.called false."}])),
             k("logic.approve", "Wait for approval", "Logic", "Stops and asks you. The run carries on down Approved or Declined when you answer in Joy Flow, even after a restart.", M, &["approved", "declined"], json!([
                 {"name": "title", "label": "Question", "kind": "text", "default": "Approve this?"},
                 {"name": "message", "label": "Details", "kind": "long", "default": "{{ $json }}"},
                 {"name": "ask", "label": "Ask through", "kind": "choice", "options": ["Joy Flow's Approvals page", "Joy Guard (the desktop asks; waits up to an hour)"], "default": "Joy Flow's Approvals page"},
+                {"name": "send_to", "label": "Also send the question to this web address (optional)", "kind": "text", "default": "", "help": "For example the incoming-webhook address of a Slack, Teams or Discord channel, or a service of your own. It gets the question with a link to a small page where anyone who has the link can approve or decline, from a phone too. For the link to work away from this computer, put the address people reach this Joy Flow at in the variable public_address."},
                 {"name": "timeout_hours", "label": "Stop waiting after (hours, 0 = never)", "kind": "number", "default": 0},
                 {"name": "timeout_minutes", "label": "...plus minutes", "kind": "number", "default": 0},
                 {"name": "on_timeout", "label": "When nobody answered in time", "kind": "choice", "options": ["decline", "approve", "fail"], "default": "decline"}])),
@@ -227,6 +229,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "fail", "label": "Fail on an error status (400 and up)", "kind": "yes", "default": true},
                 {"name": "save_to", "label": "Save the answer to a file (optional)", "kind": "text", "default": ""},
                 {"name": "give", "label": "Give back", "kind": "choice", "options": ["the whole answer", "just the body"], "default": "the whole answer", "help": "The whole answer has status, headers and body. Just the body: an object becomes the item, a list becomes one item per entry."},
+                {"name": "pages", "label": "When the answer comes in pages", "kind": "choice", "options": ["take the first page only", "follow the next link", "count pages: 1, 2, 3...", "skip what was read (offset)", "use the cursor the answer gives"], "default": "take the first page only", "help": "Most services hand out long lists a page at a time. Joy Flow can fetch every page and give back one list. The next link is read from the answer's Link header, or from the place you name below."},
+                {"name": "page_field", "label": "Pages: the query field to count in or put the cursor in", "kind": "text", "default": "page", "help": "For example page, offset, cursor, starting_after. Not used when following the next link."},
+                {"name": "next_from", "label": "Pages: where the answer says what comes next", "kind": "text", "default": "", "help": "A place in the body, such as next or paging.next_cursor. Leave empty for the Link header (next link), or when counting pages."},
+                {"name": "list_at", "label": "Pages: where the list is in the answer", "kind": "text", "default": "", "help": "A place in the body, such as data or results.items. Leave empty when the body is the list itself."},
+                {"name": "max_pages", "label": "Pages: stop after this many", "kind": "number", "default": 20},
+                {"name": "pause_ms", "label": "Pages: pause between two pages (milliseconds)", "kind": "number", "default": 0},
+                {"name": "wait_when_busy", "label": "When the service says slow down (429), wait and try again", "kind": "yes", "default": true, "help": "Waits as long as the service asks (its Retry-After, at most a minute), up to three times."},
                 at_once.clone()])),
             k("file.read", "Read a file", "Files", "Reads a file's text (or its bytes as base64).", M, M, json!([
                 {"name": "path", "label": "File", "kind": "text", "default": "~/Documents/notes.txt"},
@@ -264,6 +273,7 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "system", "label": "How it should behave", "kind": "long", "default": ""},
                 {"name": "json", "label": "Answer as data (JSON)", "kind": "yes", "default": false},
                 {"name": "into", "label": "Field to put the answer in", "kind": "text", "default": "answer"},
+                {"name": "live", "label": "In a chat, show the answer while it is being written", "kind": "yes", "default": false, "help": "The person chatting sees the words appear as the model writes them, instead of waiting for the whole answer. When the run ends, what the workflow finally answers takes their place. Leave this off when a later step checks the answer (Guardrails, an approval): words already shown cannot be taken back."},
                 {"name": "model", "label": "Model (empty = the loaded one)", "kind": "model", "default": ""},
                 {"name": "url", "label": "Engine address (empty = this computer)", "kind": "text", "default": "", "help": "Any OpenAI-style address works. A remote address sends your text off this computer."},
                 {"name": "credential", "label": "AI connection (empty = this computer)", "kind": "credential", "only": ["ai", "bearer", "api", "header"], "default": ""},
@@ -695,7 +705,7 @@ pub fn approval_answer(id: &str, items: &[Value]) -> Option<Ports> {
     Some(vec![(port.to_string(), out)])
 }
 
-fn as_object(v: &Value) -> Value {
+pub fn as_object(v: &Value) -> Value {
     if v.is_object() {
         v.clone()
     } else {
@@ -1198,7 +1208,12 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             let on_timeout = text(&c.raw("on_timeout"));
             let now = crate::clock::now_ms();
             let (title, message) = (c.text("title", 0)?, c.text("message", 0)?);
-            let ask = json!({"id": id, "run": c.exec.run_id, "workflow_id": c.exec.wf["id"], "workflow_name": c.exec.wf["name"], "step": c.node["name"], "title": title, "message": message,
+            let key = crate::outside::key();
+            let send_to = c.text("send_to", 0)?.trim().to_string();
+            if !send_to.is_empty() {
+                crate::perms::net(c.exec, &send_to)?;
+            }
+            let ask = json!({"key": key, "link": crate::outside::answer_url(&id, &key), "id": id, "run": c.exec.run_id, "workflow_id": c.exec.wf["id"], "workflow_name": c.exec.wf["name"], "step": c.node["name"], "title": title, "message": message,
                 "items": c.items().iter().take(5).collect::<Vec<_>>(), "count": n, "asked": crate::clock::iso(now), "status": "waiting", "on_timeout": on_timeout, "expires": if hours > 0.0 { json!(now + (hours * 3_600_000.0) as i64) } else { Value::Null }});
             let guard = ["/bin/joy-guard", "/usr/bin/joy-guard"].into_iter().find(|p| Path::new(p).exists());
             if let (true, Some(guard)) = (text(&c.raw("ask")).starts_with("Joy Guard"), guard) {
@@ -1218,6 +1233,10 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
             let file = store::home().join("approvals").join(format!("{id}.json"));
             store::write_json(&file, &ask)?;
             notify(&title, &format!("{} (answer in Joy Flow, under Approvals)", message.chars().take(160).collect::<String>()));
+            if !send_to.is_empty() {
+                // A question nobody was told about would wait for ever, so this fails the step.
+                crate::outside::tell(&send_to, &title, &message, &crate::outside::answer_url(&id, &key))?;
+            }
             if c.exec.depth == 0 && !c.exec.only && engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
                 c.exec.park = Some(json!({"kind": "approval", "id": id}));
                 return Ok(vec![]);
@@ -1243,6 +1262,13 @@ pub fn run(c: &mut Ctx) -> Result<Ports, String> {
                 _ => 1.0,
             };
             let ms = (c.num("seconds", 0)?.max(0.0) * unit * 1000.0).min(366.0 * 86_400_000.0) as u64;
+            if text(&c.raw("until")).starts_with("this run") {
+                if c.exec.depth != 0 || c.exec.only || !engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Waiting for a call only works in a whole run of a workflow while Joy Flow is running (joyflow serve), not in a single step, a workflow used as a step, or `joyflow run`.".into());
+                }
+                c.exec.park = Some(json!({"kind": "call", "until": if ms > 0 { json!(crate::clock::now_ms() + ms as i64) } else { Value::Null }}));
+                return Ok(vec![]);
+            }
             if ms >= 30_000 && c.exec.depth == 0 && !c.exec.only && engine::SERVING.load(std::sync::atomic::Ordering::Relaxed) {
                 // Long waits are set aside on disk; the clock-work carries the run on when it is time.
                 c.exec.park = Some(json!({"kind": "wait", "until": crate::clock::now_ms() + ms as i64}));
@@ -1623,32 +1649,75 @@ fn full_url(url: &str, cred: &Option<crate::creds::Auth>) -> String {
     }
 }
 
-fn http_request(c: &mut Ctx) -> Result<Ports, String> {
-    let cred = c.credential("credential")?;
-    let mut jobs = Vec::new();
-    for i in 0..c.items().len() {
-        crate::perms::net(c.exec, &full_url(&c.text("url", i)?, &cred))?;
-        if !c.text("save_to", i)?.trim().is_empty() {
-            crate::perms::file(c.exec, &c.text("save_to", i)?, true)?;
-        }
-        jobs.push((c.text("method", i)?, c.text("url", i)?, c.data("query", i)?, c.data("headers", i)?, c.data("body", i)?, c.num("timeout", i)?, c.flag("fail", i)?, c.text("save_to", i)?, c.items()[i].clone()));
+/// A place inside an answer, written with dots: `paging.next` or `data.0.id`.
+fn place<'a>(v: &'a Value, at: &str) -> &'a Value {
+    let mut v = v;
+    for part in at.split('.').map(str::trim).filter(|p| !p.is_empty()) {
+        v = match part.parse::<usize>() {
+            Ok(n) if v.is_array() => &v[n],
+            _ => &v[part],
+        };
     }
-    let stop = c.exec.stop.clone();
-    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (method, url, query, headers, body, timeout, fail, save_to, _item)| {
-        let url = &full_url(url, &cred);
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err(format!("'{url}' is not a web address (it must start with http:// or https://, or use a connection that has a base address)"));
+    v
+}
+
+/// The address marked rel="next" in a Link header.
+fn next_link(header: &str) -> Option<String> {
+    header.split(',').find(|p| p.contains("rel=\"next\"") || p.contains("rel=next")).and_then(|p| Some(p.split_once('<')?.1.split_once('>')?.0.trim().to_string()))
+}
+
+/// The computer an address names, with its port: pages may only be followed on the first page's own.
+fn host_of(url: &str) -> String {
+    url.split_once("://").map(|(_, r)| r).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_lowercase()
+}
+
+/// Sleeps in short pieces, so a run that is stopped does not wait the pause out.
+fn pause(ms: u64, stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("stopped".into());
         }
-        let mut req = agent(url, Duration::from_secs_f64(timeout.max(1.0)))?.request(method, url);
-        for (key, v) in query.as_object().into_iter().flatten() {
-            req = req.query(key, &text(v));
+        std::thread::sleep(Duration::from_millis(50).min(until - Instant::now()));
+    }
+    Ok(())
+}
+
+struct Call<'a> {
+    method: &'a str,
+    query: &'a Value,
+    headers: &'a Value,
+    body: &'a Value,
+    timeout: f64,
+    fail: bool,
+    busy: bool,
+    save_to: &'a str,
+    cred: &'a Option<crate::creds::Auth>,
+    stop: &'a std::sync::atomic::AtomicBool,
+}
+
+/// One web call. `extra` are query fields added for this page; `plain` leaves the step's own
+/// query fields off (a next link already carries them).
+fn call_once(k: &Call, url: &str, extra: &[(String, String)], plain: bool) -> Result<Value, String> {
+    let mut tries = 0;
+    loop {
+        let mut req = agent(url, Duration::from_secs_f64(k.timeout.max(1.0)))?.request(k.method, url);
+        if !plain {
+            for (key, v) in k.query.as_object().into_iter().flatten() {
+                if !extra.iter().any(|(e, _)| e == key) {
+                    req = req.query(key, &text(v));
+                }
+            }
         }
-        for (key, v) in headers.as_object().into_iter().flatten() {
+        for (key, v) in extra {
+            req = req.query(key, v);
+        }
+        for (key, v) in k.headers.as_object().into_iter().flatten() {
             req = req.set(key, &text(v));
         }
-        req = sign(req, &cred);
+        req = sign(req, k.cred);
         let t0 = Instant::now();
-        let sent = match body {
+        let sent = match k.body {
             Value::Null => req.call(),
             Value::String(s) if s.is_empty() => req.call(),
             Value::String(s) => req.send_string(s),
@@ -1657,7 +1726,13 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         let resp = match sent {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
-                if *fail {
+                if code == 429 && k.busy && tries < 3 {
+                    tries += 1;
+                    let secs = r.header("Retry-After").and_then(|h| h.trim().parse::<f64>().ok()).unwrap_or(tries as f64 * 2.0).clamp(0.0, 60.0);
+                    pause((secs * 1000.0) as u64, k.stop)?;
+                    continue;
+                }
+                if k.fail {
                     let body: String = r.into_string().unwrap_or_default().chars().take(500).collect();
                     return Err(format!("{url} answered {code}: {body}"));
                 }
@@ -1671,8 +1746,11 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         let mut bytes = Vec::new();
         resp.into_reader().take(64 << 20).read_to_end(&mut bytes).map_err(|e| format!("{url}: the answer broke off: {e}"))?;
         let mut item = json!({"status": status, "headers": heads, "ms": t0.elapsed().as_millis() as u64});
-        if !save_to.trim().is_empty() {
-            let p = path(save_to);
+        if tries > 0 {
+            item["waited_for_service"] = json!(tries);
+        }
+        if !k.save_to.trim().is_empty() {
+            let p = path(k.save_to);
             store::write_whole(&p, &bytes)?;
             item["path"] = json!(p.to_string_lossy());
             item["bytes"] = json!(bytes.len());
@@ -1683,7 +1761,110 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         } else {
             item["body_base64"] = json!(expr::b64(&bytes));
         }
-        Ok(item)
+        return Ok(item);
+    }
+}
+
+/// Every page of a list, as one answer: the last page's status and headers, `body` the whole
+/// list, `pages` how many were fetched, `more` true when the page limit cut it short.
+fn all_pages(k: &Call, url: &str, how: &Value) -> Result<Value, String> {
+    let mode = text(&how["pages"]);
+    let field = match text(&how["page_field"]).trim() {
+        "" => "page".to_string(),
+        f => f.to_string(),
+    };
+    let (next_from, list_at) = (text(&how["next_from"]), text(&how["list_at"]));
+    let max = (how["max_pages"].as_f64().unwrap_or(20.0) as usize).clamp(1, 10_000);
+    let wait = how["pause_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64;
+    let own = k.query.as_object().and_then(|q| q.get(&field)).map(text);
+    let mut number = own.as_deref().and_then(|v| v.parse::<i64>().ok()).unwrap_or(if mode.starts_with("count") { 1 } else { 0 });
+    let (mut at, mut extra, mut plain): (String, Vec<(String, String)>, bool) = (url.to_string(), Vec::new(), false);
+    let (mut all, mut pages, mut more, mut seen): (Vec<Value>, usize, bool, Vec<String>) = (Vec::new(), 0, false, Vec::new());
+    let mut last;
+    loop {
+        last = call_once(k, &at, &extra, plain)?;
+        pages += 1;
+        let body = last["body"].clone();
+        let list = place(&body, &list_at).as_array().cloned();
+        let got = list.as_ref().map(|l| l.len()).unwrap_or(0);
+        match list {
+            Some(l) => all.extend(l),
+            None if pages == 1 && !list_at.trim().is_empty() => return Err(format!("the answer has no list at '{}' (set \"where the list is in the answer\")", list_at.trim())),
+            None if pages == 1 => all.push(body.clone()),
+            None => {}
+        }
+        // What comes next, or nothing.
+        let next: Option<(String, Vec<(String, String)>, bool)> = if mode.starts_with("follow") {
+            let link = match next_from.trim() {
+                "" => last["headers"].as_object().and_then(|h| h.iter().find(|(n, _)| n.eq_ignore_ascii_case("link"))).and_then(|(_, v)| next_link(&text(v))),
+                p => Some(text(place(&body, p))).filter(|l| !l.is_empty() && l != "null"),
+            };
+            match link {
+                Some(l) => {
+                    let l = if l.starts_with("http://") || l.starts_with("https://") { l } else { format!("{}://{}/{}", at.split_once("://").map(|(s, _)| s).unwrap_or("https"), host_of(&at), l.trim_start_matches('/')) };
+                    if host_of(&l) != host_of(url) {
+                        return Err(format!("the next page is on another computer ({}), so it was not followed", host_of(&l)));
+                    }
+                    Some((l, Vec::new(), true))
+                }
+                None => None,
+            }
+        } else if mode.starts_with("use the cursor") {
+            if next_from.trim().is_empty() {
+                return Err("say where the answer gives the cursor (for example next_cursor)".into());
+            }
+            let cur = place(&body, &next_from);
+            let cur = if cur.is_null() || *cur == json!(false) { String::new() } else { text(cur) };
+            (!cur.is_empty()).then(|| (url.to_string(), vec![(field.clone(), cur)], false))
+        } else if got == 0 {
+            None
+        } else {
+            number += if mode.starts_with("count") { 1 } else { got as i64 };
+            Some((url.to_string(), vec![(field.clone(), number.to_string())], false))
+        };
+        let Some((n_at, n_extra, n_plain)) = next else { break };
+        // A service that keeps handing back the same next page would never end.
+        let mark = format!("{n_at} {n_extra:?}");
+        if seen.contains(&mark) {
+            break;
+        }
+        seen.push(mark);
+        if pages >= max {
+            more = true;
+            break;
+        }
+        (at, extra, plain) = (n_at, n_extra, n_plain);
+        pause(wait, k.stop)?;
+    }
+    last["body"] = json!(all);
+    last["pages"] = json!(pages);
+    last["more"] = json!(more);
+    Ok(last)
+}
+
+fn http_request(c: &mut Ctx) -> Result<Ports, String> {
+    let cred = c.credential("credential")?;
+    let mut jobs = Vec::new();
+    for i in 0..c.items().len() {
+        crate::perms::net(c.exec, &full_url(&c.text("url", i)?, &cred))?;
+        if !c.text("save_to", i)?.trim().is_empty() {
+            crate::perms::file(c.exec, &c.text("save_to", i)?, true)?;
+        }
+        let how = json!({"pages": c.text("pages", i)?, "page_field": c.text("page_field", i)?, "next_from": c.text("next_from", i)?, "list_at": c.text("list_at", i)?, "max_pages": c.num("max_pages", i)?, "pause_ms": c.num("pause_ms", i)?, "busy": c.flag("wait_when_busy", i)?});
+        jobs.push((c.text("method", i)?, c.text("url", i)?, c.data("query", i)?, c.data("headers", i)?, c.data("body", i)?, c.num("timeout", i)?, c.flag("fail", i)?, c.text("save_to", i)?, how));
+    }
+    let stop = c.exec.stop.clone();
+    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (method, url, query, headers, body, timeout, fail, save_to, how)| {
+        let url = &full_url(url, &cred);
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err(format!("'{url}' is not a web address (it must start with http:// or https://, or use a connection that has a base address)"));
+        }
+        let k = Call { method, query, headers, body, timeout: *timeout, fail: *fail, busy: how["busy"] != false, save_to, cred: &cred, stop: &stop };
+        if text(&how["pages"]).starts_with("take") || text(&how["pages"]).is_empty() || !save_to.trim().is_empty() {
+            call_once(&k, url, &[], false)
+        } else {
+            all_pages(&k, url, how)
+        }
     })?;
     if text(&c.raw("give")) == "just the body" {
         let mut out = Vec::new();
@@ -1759,6 +1940,12 @@ pub fn chat_url(typed: &str, cred: &Option<crate::creds::Auth>) -> String {
 }
 
 pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Value), String> {
+    chat_with(q, cred, None)
+}
+
+/// The same call; with `piece` the model is asked to answer as it writes, and each new part
+/// of the answer is handed over as it arrives.
+pub fn chat_with(q: &Chat, cred: &Option<crate::creds::Auth>, piece: Option<&dyn Fn(&str)>) -> Result<(String, Value), String> {
     let mut messages = Vec::new();
     if !q.system.trim().is_empty() || q.json {
         messages.push(json!({"role": "system", "content": format!("{}{}", q.system, if q.json { "\nAnswer with valid JSON only, no other words." } else { "" }).trim()}));
@@ -1773,6 +1960,10 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
     if q.json {
         body["response_format"] = json!({"type": "json_object"});
     }
+    if piece.is_some() {
+        body["stream"] = json!(true);
+        body["stream_options"] = json!({"include_usage": true});
+    }
     let url = &q.url;
     let req = sign(agent(url, Duration::from_secs_f64(q.timeout.max(5.0)))?.post(url).set("Content-Type", "application/json"), cred);
     let resp = match req.send_string(&body.to_string()) {
@@ -1781,7 +1972,40 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
         Err(ureq::Error::Status(code, r)) => return Err(format!("the AI answered {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>())),
         Err(e) => return Err(format!("can't reach the AI at {url}: {e}. Is a model installed and Joy Engine running?")),
     };
-    let v: Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("the AI's answer can't be read: {e}"))?;
+    let v: Value = match piece {
+        // Answers that come as they are written: one "data:" line per part.
+        Some(piece) if resp.content_type().contains("event-stream") => {
+            let (mut full, mut sent, mut last) = (String::new(), 0usize, json!({}));
+            for line in BufReader::new(resp.into_reader()).lines() {
+                let line = line.map_err(|e| format!("the AI's answer broke off: {e}"))?;
+                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+                if data == "[DONE]" {
+                    break;
+                }
+                let Ok(part) = serde_json::from_str::<Value>(data) else { continue };
+                if let Some(err) = part.get("error") {
+                    return Err(format!("the AI stopped with an error: {}", text(&err["message"])));
+                }
+                if let Some(add) = part["choices"][0]["delta"]["content"].as_str() {
+                    full.push_str(add);
+                    let shown = crate::live::shown(&full);
+                    if shown.len() > sent {
+                        piece(&shown[sent..]);
+                        sent = shown.len();
+                    }
+                }
+                if part["model"].is_string() {
+                    last["model"] = part["model"].clone();
+                }
+                if part["usage"].is_object() {
+                    last["usage"] = part["usage"].clone();
+                }
+            }
+            last["choices"] = json!([{"message": {"content": full}}]);
+            last
+        }
+        _ => serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| format!("the AI's answer can't be read: {e}"))?,
+    };
     let answer = text(&v["choices"][0]["message"]["content"]);
     // Thinking models wrap their reasoning in <think> tags: leave it out.
     let answer = match answer.rfind("</think>") {
@@ -1798,8 +2022,12 @@ pub fn chat(q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Valu
 
 /// An AI call made for a run: refused once the run's allowance is used, and counted.
 pub fn chat_in(meter: &crate::usage::Meter, q: &Chat, cred: &Option<crate::creds::Auth>) -> Result<(String, Value), String> {
+    chat_live(meter, q, cred, None)
+}
+
+pub fn chat_live(meter: &crate::usage::Meter, q: &Chat, cred: &Option<crate::creds::Auth>, piece: Option<&dyn Fn(&str)>) -> Result<(String, Value), String> {
     meter.allow()?;
-    let r = chat(q, cred)?;
+    let r = chat_with(q, cred, piece)?;
     meter.add(&r.1);
     Ok(r)
 }
@@ -1970,13 +2198,17 @@ fn ai_ask(c: &mut Ctx) -> Result<Ports, String> {
     let stop = c.exec.stop.clone();
     let meter = c.exec.ai.clone();
     let at_once = if jobs.iter().any(|j| !j.3.is_empty()) { 1 } else { c.num("at_once", 0)? as usize };
+    // Shown while it is written: only a plain answer to a single question, in a run someone watches.
+    let live = ty == "ai.ask" && jobs.len() == 1 && !jobs[0].0.json && truthy(&c.raw("live"));
+    let run_id = c.exec.run_id.clone();
+    let say = |piece: &str| crate::live::say(&run_id, piece);
     let done = engine::side_by_side(&jobs, at_once, &stop, |_, (q, into, item, memory, turns)| {
         let (answer, info) = if memory.is_empty() {
-            chat_in(&meter, q, &cred)?
+            chat_live(&meter, q, &cred, if live { Some(&say) } else { None })?
         } else {
             let mut q = q.clone();
             q.history = chat_memory(memory, *turns);
-            let (answer, info) = chat_in(&meter, &q, &cred)?;
+            let (answer, info) = chat_live(&meter, &q, &cred, if live { Some(&say) } else { None })?;
             remember_chat(memory, &q.prompt, &answer, *turns)?;
             (answer, info)
         };

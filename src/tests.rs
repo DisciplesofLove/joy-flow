@@ -2412,3 +2412,180 @@ fn a_workflow_that_keeps_receipts_signs_each_run() {
     let says = crate::receipt::check(&go(bad, vec![]).0["receipt"], None).unwrap()["says"].clone();
     assert_eq!((says["status"].as_str(), says["output_mark"].is_null()), (Some("error"), true));
 }
+
+#[test]
+fn a_web_request_fetches_every_page() {
+    let _h = test_home("pages");
+    // A stand-in service with five rows, two to a page, handed out four ways.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let busy = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let busy2 = busy.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            use std::io::{Read, Write};
+            let mut s = s;
+            let mut buf = [0u8; 4096];
+            let mut n = 0;
+            while !String::from_utf8_lossy(&buf[..n]).contains("\r\n\r\n") {
+                match s.read(&mut buf[n..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(m) => n += m,
+                }
+            }
+            let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+            let target = line.split(' ').nth(1).unwrap_or("").to_string();
+            let (path, q) = target.split_once('?').unwrap_or((&target, ""));
+            let arg = |name: &str| q.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap_or("").to_string();
+            let rows = |from: usize| -> Vec<Value> { (from..5.min(from + 2)).map(|i| json!({"id": i + 1})).collect() };
+            let (mut code, mut extra, mut body) = ("200 OK", String::new(), json!(null));
+            match path {
+                "/num" => body = json!({"data": rows((arg("page").parse::<usize>().unwrap_or(1) - 1) * 2), "kind": arg("kind")}),
+                "/off" => body = json!(rows(arg("offset").parse::<usize>().unwrap_or(0))),
+                "/cur" => {
+                    let from = arg("after").parse::<usize>().unwrap_or(0);
+                    body = json!({"items": rows(from), "paging": {"next": if from + 2 < 5 { json!((from + 2).to_string()) } else { json!(null) }}});
+                }
+                "/link" => {
+                    let from = arg("from").parse::<usize>().unwrap_or(0);
+                    body = json!(rows(from));
+                    if from + 2 < 5 {
+                        extra = format!("Link: <http://127.0.0.1:{port}/link?from={}>; rel=\"next\", <http://127.0.0.1:{port}/link?from=0>; rel=\"first\"\r\n", from + 2);
+                    }
+                }
+                "/away" => body = json!({"data": rows(0), "next": "http://elsewhere.test/more"}),
+                "/same" => body = json!({"data": rows(0), "next": format!("http://127.0.0.1:{port}/same")}),
+                "/busy" => {
+                    if busy2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        code = "429 Too Many Requests";
+                        extra = "Retry-After: 0\r\n".into();
+                    }
+                    body = json!({"ok": true});
+                }
+                _ => code = "404 Not Found",
+            }
+            let body = body.to_string();
+            let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let ask = |params: Value| {
+        let mut p = params;
+        p["url"] = json!(format!("http://127.0.0.1:{port}{}", p["url"].as_str().unwrap()));
+        go(wf(&[("start", "trigger.manual", json!({})), ("get", "http.request", p)], &["start>get"]), vec![]).1
+    };
+    let ids = |r: &Vec<Value>| r[0]["body"].as_array().unwrap().iter().map(|x| x["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    // Without asking for pages, only the first comes back, as before.
+    let r = ask(json!({"url": "/num"})).unwrap();
+    assert_eq!(r[0]["body"]["data"].as_array().unwrap().len(), 2);
+    assert!(r[0]["pages"].is_null());
+    // Counted pages; the step's own query fields ride along on every page.
+    let r = ask(json!({"url": "/num", "query": {"kind": "open"}, "pages": "count pages: 1, 2, 3...", "list_at": "data"})).unwrap();
+    assert_eq!(ids(&r), [1, 2, 3, 4, 5]);
+    assert_eq!((r[0]["pages"].as_i64(), r[0]["more"].as_bool()), (Some(4), Some(false)));
+    // A page limit cuts it short and says so.
+    let r = ask(json!({"url": "/num", "pages": "count pages: 1, 2, 3...", "list_at": "data", "max_pages": 2})).unwrap();
+    assert_eq!((ids(&r), r[0]["more"].as_bool()), (vec![1, 2, 3, 4], Some(true)));
+    // Offset, with the body itself the list; "just the body" gives one item per row.
+    let r = ask(json!({"url": "/off", "pages": "skip what was read (offset)", "page_field": "offset", "give": "just the body"})).unwrap();
+    assert_eq!(r.iter().map(|x| x["id"].as_i64().unwrap()).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+    // A cursor the answer gives.
+    let r = ask(json!({"url": "/cur", "pages": "use the cursor the answer gives", "page_field": "after", "next_from": "paging.next", "list_at": "items"})).unwrap();
+    assert_eq!((ids(&r), r[0]["pages"].as_i64()), (vec![1, 2, 3, 4, 5], Some(3)));
+    // The next link from the Link header.
+    let r = ask(json!({"url": "/link", "pages": "follow the next link"})).unwrap();
+    assert_eq!((ids(&r), r[0]["pages"].as_i64()), (vec![1, 2, 3, 4, 5], Some(3)));
+    // A next link to another computer is not followed; one that points at itself ends.
+    assert!(ask(json!({"url": "/away", "pages": "follow the next link", "next_from": "next", "list_at": "data"})).unwrap_err().contains("another computer"));
+    let r = ask(json!({"url": "/same", "pages": "follow the next link", "next_from": "next", "list_at": "data"})).unwrap();
+    assert_eq!(r[0]["pages"], 2);
+    // A list that is not where the step was told is an error, not an empty answer.
+    assert!(ask(json!({"url": "/num", "pages": "count pages: 1, 2, 3...", "list_at": "rows"})).unwrap_err().contains("no list at 'rows'"));
+    // "Slow down" is waited out and tried again; switched off, it fails as before.
+    let r = ask(json!({"url": "/busy"})).unwrap();
+    assert_eq!((r[0]["body"]["ok"].as_bool(), r[0]["waited_for_service"].as_i64()), (Some(true), Some(1)));
+    busy.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert!(ask(json!({"url": "/busy", "wait_when_busy": false})).unwrap_err().contains("429"));
+}
+
+#[test]
+fn links_from_outside_need_their_key() {
+    let _h = test_home("outside");
+    use crate::outside::{base, key, resume_url, run_key, same};
+    // A run's key is the same each time it is worked out, and differs from another run's.
+    assert_eq!(run_key("r1"), run_key("r1"));
+    assert_ne!(run_key("r1"), run_key("r2"));
+    assert!(same(&run_key("r1"), &run_key("r1")) && !same(&run_key("r1"), &run_key("r2")) && !same("", "") && !same("abc", "abcd"));
+    assert_ne!(key(), key());
+    // The address people are given comes from the variable public_address when it is set.
+    assert!(base().starts_with("http://127.0.0.1:"));
+    store::write_json(&store::home().join("variables.json"), &json!({"public_address": "https://flows.example.com/"})).unwrap();
+    assert_eq!(resume_url("r1"), format!("https://flows.example.com/resume/r1?key={}", run_key("r1")));
+    // A step can read its run's address; waiting on it needs Joy Flow running.
+    let w = wf(&[("start", "trigger.manual", json!({})), ("note", "data.set", json!({"fields": [{"name": "u", "value": "{{ $run.resume_url }}"}]})), ("hold", "logic.wait", json!({"until": "this run's own address is called"}))], &["start>note", "note>hold"]);
+    let (record, r) = go(w, vec![]);
+    assert!(r.unwrap_err().contains("only works in a whole run"));
+    let said = serde_json::to_string(&record["steps"][1]["data"]).unwrap();
+    assert!(said.contains("https://flows.example.com/resume/") && said.contains("?key="), "{said}");
+}
+
+#[test]
+fn an_answer_in_the_making_hides_the_thinking() {
+    use crate::live::{close, open, say, shown};
+    assert_eq!(shown("Hello th"), "Hello th");
+    assert_eq!(shown("<thi"), "");
+    assert_eq!(shown("<think>let me see"), "");
+    assert_eq!(shown("<think>let me see</think>\nHello"), "Hello");
+    // Pieces reach whoever watches the run, and nobody else.
+    let rx = open("r-live");
+    say("r-live", "one");
+    say("r-other", "lost");
+    assert_eq!(rx.try_recv().unwrap(), "one");
+    assert!(rx.try_recv().is_err());
+    close("r-live");
+    say("r-live", "late");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_backup_goes_into_one_file_and_comes_back() {
+    let h = test_home("backup");
+    let home = store::home();
+    store::save_workflow(wf(&[("start", "trigger.manual", json!({}))], &[])).unwrap();
+    store::write_whole(&home.join("credentials.json"), b"{\"Shop\":{}}").unwrap();
+    store::write_whole(&home.join("tables").join("orders.json"), b"[1,2]").unwrap();
+    store::write_whole(&home.join("plugins").join("x.wasm"), &[0, 159, 146, 150]).unwrap();
+    store::write_whole(&home.join("runs").join("t1").join("r1.json"), b"{}").unwrap();
+    store::write_whole(&home.join("going").join("r2.json"), b"{}").unwrap();
+    let file = home.join("out").join("all.json");
+    let made = crate::backup::make(&home, &file, false).unwrap();
+    assert_eq!((made["holds_secrets"].as_bool(), made["with_runs"].as_bool()), (Some(true), Some(false)));
+    let said = std::fs::read_to_string(&file).unwrap();
+    assert!(said.contains("tables/orders.json") && said.contains("plugins/x.wasm") && !said.contains("runs/t1") && !said.contains("going/") && !said.contains("out/all.json"), "{said}");
+    assert!(std::fs::read_to_string(home.join("out").join("with.json")).is_err());
+    assert!(crate::backup::make(&home, &home.join("out").join("with.json"), true).unwrap()["files"].as_u64() > made["files"].as_u64());
+    // Back into an empty folder: every file is there again, byte for byte.
+    let fresh = home.join("elsewhere");
+    let r = crate::backup::restore(&file, &fresh).unwrap();
+    assert_eq!(r["restored"], made["files"]);
+    assert_eq!(std::fs::read(fresh.join("plugins").join("x.wasm")).unwrap(), [0, 159, 146, 150]);
+    assert_eq!(std::fs::read(fresh.join("tables").join("orders.json")).unwrap(), b"[1,2]");
+    // A second restore replaces nothing, even a file changed since.
+    store::write_whole(&fresh.join("tables").join("orders.json"), b"[1,2,3]").unwrap();
+    let again = crate::backup::restore(&file, &fresh).unwrap();
+    assert_eq!((again["restored"].as_i64(), again["already_there"].as_array().map(|a| a.len() as u64)), (Some(0), made["files"].as_u64()));
+    assert_eq!(std::fs::read(fresh.join("tables").join("orders.json")).unwrap(), b"[1,2,3]");
+    // A backup someone tampered with cannot write outside the data folder.
+    let evil = home.join("out").join("evil.json");
+    store::write_whole(&evil, json!({"joyflow_backup": 1, "files": {"../escaped.txt": {"t": "x"}, "/tmp/abs.txt": {"t": "x"}, "a\\..\\b": {"t": "x"}, "fine.txt": {"t": "ok"}}}).to_string().as_bytes()).unwrap();
+    let r = crate::backup::restore(&evil, &fresh).unwrap();
+    assert_eq!((r["restored"].as_i64(), r["refused"].as_array().map(|a| a.len())), (Some(1), Some(3)));
+    assert!(!home.join("escaped.txt").exists() && fresh.join("fine.txt").exists());
+    assert!(crate::backup::restore(&home.join("tables").join("orders.json"), &fresh).unwrap_err().contains("not a Joy Flow backup"));
+    // The health check says the engine is not running here, in words, and counts the workflow.
+    let d = crate::backup::doctor(1);
+    let line = |name: &str| d["checks"].as_array().unwrap().iter().find(|c| c["check"] == name).cloned().unwrap();
+    assert_eq!(line("Data folder")["ok"], true);
+    assert!(crate::expr::text(&line("Workflows")["note"]).starts_with("1 saved"));
+    assert_eq!((line("Engine")["ok"].as_bool(), d["ok"].as_bool()), (Some(false), Some(false)));
+    drop(h);
+}
