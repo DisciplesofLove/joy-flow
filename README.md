@@ -349,6 +349,22 @@ Changing a workflow that is switched on changes what runs, at once. A workflow t
 - The settings window offers "Throw away the changes since the last publish" (`POST /api/workflows/ID/unpublish`), which puts the draft back to the live copy. Every published copy that a later save replaces is also in History.
 - Unticking the box makes the draft what runs again, at once.
 
+### Web requests that fetch every page
+
+Most services hand out a long list a page at a time. The Web request step can fetch all of it and
+give back one list. Under "When the answer comes in pages" pick how the service pages:
+
+- follow the next link (the answer's `Link` header, or a place in the body you name, such as `next`)
+- count pages: 1, 2, 3...
+- skip what was read (offset)
+- use the cursor the answer gives (name the place, such as `paging.next_cursor`)
+
+"Where the list is in the answer" names the list (`data`, `results.items`); leave it empty when the
+body is the list. The answer then has `body` (every row), `pages` (how many were fetched) and `more`
+(true when "stop after this many" cut it short). A next link is only followed on the computer the
+first page came from. When a service answers 429 (slow down), the step waits as long as the service
+asks, at most a minute, and tries again up to three times; `waited_for_service` says how often.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

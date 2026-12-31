@@ -227,6 +227,13 @@ pub fn kinds() -> &'static Vec<Kind> {
                 {"name": "fail", "label": "Fail on an error status (400 and up)", "kind": "yes", "default": true},
                 {"name": "save_to", "label": "Save the answer to a file (optional)", "kind": "text", "default": ""},
                 {"name": "give", "label": "Give back", "kind": "choice", "options": ["the whole answer", "just the body"], "default": "the whole answer", "help": "The whole answer has status, headers and body. Just the body: an object becomes the item, a list becomes one item per entry."},
+                {"name": "pages", "label": "When the answer comes in pages", "kind": "choice", "options": ["take the first page only", "follow the next link", "count pages: 1, 2, 3...", "skip what was read (offset)", "use the cursor the answer gives"], "default": "take the first page only", "help": "Most services hand out long lists a page at a time. Joy Flow can fetch every page and give back one list. The next link is read from the answer's Link header, or from the place you name below."},
+                {"name": "page_field", "label": "Pages: the query field to count in or put the cursor in", "kind": "text", "default": "page", "help": "For example page, offset, cursor, starting_after. Not used when following the next link."},
+                {"name": "next_from", "label": "Pages: where the answer says what comes next", "kind": "text", "default": "", "help": "A place in the body, such as next or paging.next_cursor. Leave empty for the Link header (next link), or when counting pages."},
+                {"name": "list_at", "label": "Pages: where the list is in the answer", "kind": "text", "default": "", "help": "A place in the body, such as data or results.items. Leave empty when the body is the list itself."},
+                {"name": "max_pages", "label": "Pages: stop after this many", "kind": "number", "default": 20},
+                {"name": "pause_ms", "label": "Pages: pause between two pages (milliseconds)", "kind": "number", "default": 0},
+                {"name": "wait_when_busy", "label": "When the service says slow down (429), wait and try again", "kind": "yes", "default": true, "help": "Waits as long as the service asks (its Retry-After, at most a minute), up to three times."},
                 at_once.clone()])),
             k("file.read", "Read a file", "Files", "Reads a file's text (or its bytes as base64).", M, M, json!([
                 {"name": "path", "label": "File", "kind": "text", "default": "~/Documents/notes.txt"},
@@ -1623,32 +1630,75 @@ fn full_url(url: &str, cred: &Option<crate::creds::Auth>) -> String {
     }
 }
 
-fn http_request(c: &mut Ctx) -> Result<Ports, String> {
-    let cred = c.credential("credential")?;
-    let mut jobs = Vec::new();
-    for i in 0..c.items().len() {
-        crate::perms::net(c.exec, &full_url(&c.text("url", i)?, &cred))?;
-        if !c.text("save_to", i)?.trim().is_empty() {
-            crate::perms::file(c.exec, &c.text("save_to", i)?, true)?;
-        }
-        jobs.push((c.text("method", i)?, c.text("url", i)?, c.data("query", i)?, c.data("headers", i)?, c.data("body", i)?, c.num("timeout", i)?, c.flag("fail", i)?, c.text("save_to", i)?, c.items()[i].clone()));
+/// A place inside an answer, written with dots: `paging.next` or `data.0.id`.
+fn place<'a>(v: &'a Value, at: &str) -> &'a Value {
+    let mut v = v;
+    for part in at.split('.').map(str::trim).filter(|p| !p.is_empty()) {
+        v = match part.parse::<usize>() {
+            Ok(n) if v.is_array() => &v[n],
+            _ => &v[part],
+        };
     }
-    let stop = c.exec.stop.clone();
-    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (method, url, query, headers, body, timeout, fail, save_to, _item)| {
-        let url = &full_url(url, &cred);
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err(format!("'{url}' is not a web address (it must start with http:// or https://, or use a connection that has a base address)"));
+    v
+}
+
+/// The address marked rel="next" in a Link header.
+fn next_link(header: &str) -> Option<String> {
+    header.split(',').find(|p| p.contains("rel=\"next\"") || p.contains("rel=next")).and_then(|p| Some(p.split_once('<')?.1.split_once('>')?.0.trim().to_string()))
+}
+
+/// The computer an address names, with its port: pages may only be followed on the first page's own.
+fn host_of(url: &str) -> String {
+    url.split_once("://").map(|(_, r)| r).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_lowercase()
+}
+
+/// Sleeps in short pieces, so a run that is stopped does not wait the pause out.
+fn pause(ms: u64, stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("stopped".into());
         }
-        let mut req = agent(url, Duration::from_secs_f64(timeout.max(1.0)))?.request(method, url);
-        for (key, v) in query.as_object().into_iter().flatten() {
-            req = req.query(key, &text(v));
+        std::thread::sleep(Duration::from_millis(50).min(until - Instant::now()));
+    }
+    Ok(())
+}
+
+struct Call<'a> {
+    method: &'a str,
+    query: &'a Value,
+    headers: &'a Value,
+    body: &'a Value,
+    timeout: f64,
+    fail: bool,
+    busy: bool,
+    save_to: &'a str,
+    cred: &'a Option<crate::creds::Auth>,
+    stop: &'a std::sync::atomic::AtomicBool,
+}
+
+/// One web call. `extra` are query fields added for this page; `plain` leaves the step's own
+/// query fields off (a next link already carries them).
+fn call_once(k: &Call, url: &str, extra: &[(String, String)], plain: bool) -> Result<Value, String> {
+    let mut tries = 0;
+    loop {
+        let mut req = agent(url, Duration::from_secs_f64(k.timeout.max(1.0)))?.request(k.method, url);
+        if !plain {
+            for (key, v) in k.query.as_object().into_iter().flatten() {
+                if !extra.iter().any(|(e, _)| e == key) {
+                    req = req.query(key, &text(v));
+                }
+            }
         }
-        for (key, v) in headers.as_object().into_iter().flatten() {
+        for (key, v) in extra {
+            req = req.query(key, v);
+        }
+        for (key, v) in k.headers.as_object().into_iter().flatten() {
             req = req.set(key, &text(v));
         }
-        req = sign(req, &cred);
+        req = sign(req, k.cred);
         let t0 = Instant::now();
-        let sent = match body {
+        let sent = match k.body {
             Value::Null => req.call(),
             Value::String(s) if s.is_empty() => req.call(),
             Value::String(s) => req.send_string(s),
@@ -1657,7 +1707,13 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         let resp = match sent {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
-                if *fail {
+                if code == 429 && k.busy && tries < 3 {
+                    tries += 1;
+                    let secs = r.header("Retry-After").and_then(|h| h.trim().parse::<f64>().ok()).unwrap_or(tries as f64 * 2.0).clamp(0.0, 60.0);
+                    pause((secs * 1000.0) as u64, k.stop)?;
+                    continue;
+                }
+                if k.fail {
                     let body: String = r.into_string().unwrap_or_default().chars().take(500).collect();
                     return Err(format!("{url} answered {code}: {body}"));
                 }
@@ -1671,8 +1727,11 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         let mut bytes = Vec::new();
         resp.into_reader().take(64 << 20).read_to_end(&mut bytes).map_err(|e| format!("{url}: the answer broke off: {e}"))?;
         let mut item = json!({"status": status, "headers": heads, "ms": t0.elapsed().as_millis() as u64});
-        if !save_to.trim().is_empty() {
-            let p = path(save_to);
+        if tries > 0 {
+            item["waited_for_service"] = json!(tries);
+        }
+        if !k.save_to.trim().is_empty() {
+            let p = path(k.save_to);
             store::write_whole(&p, &bytes)?;
             item["path"] = json!(p.to_string_lossy());
             item["bytes"] = json!(bytes.len());
@@ -1683,7 +1742,110 @@ fn http_request(c: &mut Ctx) -> Result<Ports, String> {
         } else {
             item["body_base64"] = json!(expr::b64(&bytes));
         }
-        Ok(item)
+        return Ok(item);
+    }
+}
+
+/// Every page of a list, as one answer: the last page's status and headers, `body` the whole
+/// list, `pages` how many were fetched, `more` true when the page limit cut it short.
+fn all_pages(k: &Call, url: &str, how: &Value) -> Result<Value, String> {
+    let mode = text(&how["pages"]);
+    let field = match text(&how["page_field"]).trim() {
+        "" => "page".to_string(),
+        f => f.to_string(),
+    };
+    let (next_from, list_at) = (text(&how["next_from"]), text(&how["list_at"]));
+    let max = (how["max_pages"].as_f64().unwrap_or(20.0) as usize).clamp(1, 10_000);
+    let wait = how["pause_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64;
+    let own = k.query.as_object().and_then(|q| q.get(&field)).map(text);
+    let mut number = own.as_deref().and_then(|v| v.parse::<i64>().ok()).unwrap_or(if mode.starts_with("count") { 1 } else { 0 });
+    let (mut at, mut extra, mut plain): (String, Vec<(String, String)>, bool) = (url.to_string(), Vec::new(), false);
+    let (mut all, mut pages, mut more, mut seen): (Vec<Value>, usize, bool, Vec<String>) = (Vec::new(), 0, false, Vec::new());
+    let mut last;
+    loop {
+        last = call_once(k, &at, &extra, plain)?;
+        pages += 1;
+        let body = last["body"].clone();
+        let list = place(&body, &list_at).as_array().cloned();
+        let got = list.as_ref().map(|l| l.len()).unwrap_or(0);
+        match list {
+            Some(l) => all.extend(l),
+            None if pages == 1 && !list_at.trim().is_empty() => return Err(format!("the answer has no list at '{}' (set \"where the list is in the answer\")", list_at.trim())),
+            None if pages == 1 => all.push(body.clone()),
+            None => {}
+        }
+        // What comes next, or nothing.
+        let next: Option<(String, Vec<(String, String)>, bool)> = if mode.starts_with("follow") {
+            let link = match next_from.trim() {
+                "" => last["headers"].as_object().and_then(|h| h.iter().find(|(n, _)| n.eq_ignore_ascii_case("link"))).and_then(|(_, v)| next_link(&text(v))),
+                p => Some(text(place(&body, p))).filter(|l| !l.is_empty() && l != "null"),
+            };
+            match link {
+                Some(l) => {
+                    let l = if l.starts_with("http://") || l.starts_with("https://") { l } else { format!("{}://{}/{}", at.split_once("://").map(|(s, _)| s).unwrap_or("https"), host_of(&at), l.trim_start_matches('/')) };
+                    if host_of(&l) != host_of(url) {
+                        return Err(format!("the next page is on another computer ({}), so it was not followed", host_of(&l)));
+                    }
+                    Some((l, Vec::new(), true))
+                }
+                None => None,
+            }
+        } else if mode.starts_with("use the cursor") {
+            if next_from.trim().is_empty() {
+                return Err("say where the answer gives the cursor (for example next_cursor)".into());
+            }
+            let cur = place(&body, &next_from);
+            let cur = if cur.is_null() || *cur == json!(false) { String::new() } else { text(cur) };
+            (!cur.is_empty()).then(|| (url.to_string(), vec![(field.clone(), cur)], false))
+        } else if got == 0 {
+            None
+        } else {
+            number += if mode.starts_with("count") { 1 } else { got as i64 };
+            Some((url.to_string(), vec![(field.clone(), number.to_string())], false))
+        };
+        let Some((n_at, n_extra, n_plain)) = next else { break };
+        // A service that keeps handing back the same next page would never end.
+        let mark = format!("{n_at} {n_extra:?}");
+        if seen.contains(&mark) {
+            break;
+        }
+        seen.push(mark);
+        if pages >= max {
+            more = true;
+            break;
+        }
+        (at, extra, plain) = (n_at, n_extra, n_plain);
+        pause(wait, k.stop)?;
+    }
+    last["body"] = json!(all);
+    last["pages"] = json!(pages);
+    last["more"] = json!(more);
+    Ok(last)
+}
+
+fn http_request(c: &mut Ctx) -> Result<Ports, String> {
+    let cred = c.credential("credential")?;
+    let mut jobs = Vec::new();
+    for i in 0..c.items().len() {
+        crate::perms::net(c.exec, &full_url(&c.text("url", i)?, &cred))?;
+        if !c.text("save_to", i)?.trim().is_empty() {
+            crate::perms::file(c.exec, &c.text("save_to", i)?, true)?;
+        }
+        let how = json!({"pages": c.text("pages", i)?, "page_field": c.text("page_field", i)?, "next_from": c.text("next_from", i)?, "list_at": c.text("list_at", i)?, "max_pages": c.num("max_pages", i)?, "pause_ms": c.num("pause_ms", i)?, "busy": c.flag("wait_when_busy", i)?});
+        jobs.push((c.text("method", i)?, c.text("url", i)?, c.data("query", i)?, c.data("headers", i)?, c.data("body", i)?, c.num("timeout", i)?, c.flag("fail", i)?, c.text("save_to", i)?, how));
+    }
+    let stop = c.exec.stop.clone();
+    let done = engine::side_by_side(&jobs, c.num("at_once", 0)? as usize, &stop, |_, (method, url, query, headers, body, timeout, fail, save_to, how)| {
+        let url = &full_url(url, &cred);
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err(format!("'{url}' is not a web address (it must start with http:// or https://, or use a connection that has a base address)"));
+        }
+        let k = Call { method, query, headers, body, timeout: *timeout, fail: *fail, busy: how["busy"] != false, save_to, cred: &cred, stop: &stop };
+        if text(&how["pages"]).starts_with("take") || text(&how["pages"]).is_empty() || !save_to.trim().is_empty() {
+            call_once(&k, url, &[], false)
+        } else {
+            all_pages(&k, url, how)
+        }
     })?;
     if text(&c.raw("give")) == "just the body" {
         let mut out = Vec::new();
