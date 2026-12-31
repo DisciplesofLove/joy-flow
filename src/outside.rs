@@ -13,6 +13,10 @@ pub fn set_port(port: u16) {
     PORT.store(port as u32, Ordering::Relaxed);
 }
 
+pub fn port() -> u16 {
+    PORT.load(Ordering::Relaxed) as u16
+}
+
 /// Where other people reach this Joy Flow: the variable `public_address`, else
 /// $JOYFLOW_PUBLIC_URL, else this computer's own address (which only works on this computer).
 pub fn base() -> String {

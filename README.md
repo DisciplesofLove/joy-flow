@@ -402,6 +402,19 @@ later step checks the answer (Guardrails, an approval): words already shown cann
 Your own page can do the same: POST `{"message": "...", "stream": true}` to the chat address and
 read the events (`{"piece": "..."}` while it writes, then one with `"done": true` and `reply`).
 
+### Backup, restore and a health check
+
+- `joyflow backup [FILE] [--with-runs]` writes everything Joy Flow keeps (workflows, tables,
+  connections, keys, plug-ins, chats, waiting runs) into one file. Run history is left out unless
+  you add `--with-runs`. The file holds your saved connections and keys, so keep it to yourself.
+- `joyflow restore FILE` puts a backup into the data folder. A file that is already there is never
+  replaced, so restoring twice or into a folder in use loses nothing; to go back to a backup
+  exactly, restore into an empty folder (`JOYFLOW_HOME`).
+- `joyflow doctor` (and a click on the "Engine ready" line in the editor, or `GET /api/doctor`)
+  says in plain words what works and what does not: the data folder, damaged workflow files,
+  whether the engine is running and is this version, waiting runs, failures in the last day, the
+  local AI, Python, and the address other people can reach.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

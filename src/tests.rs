@@ -2545,3 +2545,47 @@ fn an_answer_in_the_making_hides_the_thinking() {
     say("r-live", "late");
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn a_backup_goes_into_one_file_and_comes_back() {
+    let h = test_home("backup");
+    let home = store::home();
+    store::save_workflow(wf(&[("start", "trigger.manual", json!({}))], &[])).unwrap();
+    store::write_whole(&home.join("credentials.json"), b"{\"Shop\":{}}").unwrap();
+    store::write_whole(&home.join("tables").join("orders.json"), b"[1,2]").unwrap();
+    store::write_whole(&home.join("plugins").join("x.wasm"), &[0, 159, 146, 150]).unwrap();
+    store::write_whole(&home.join("runs").join("t1").join("r1.json"), b"{}").unwrap();
+    store::write_whole(&home.join("going").join("r2.json"), b"{}").unwrap();
+    let file = home.join("out").join("all.json");
+    let made = crate::backup::make(&home, &file, false).unwrap();
+    assert_eq!((made["holds_secrets"].as_bool(), made["with_runs"].as_bool()), (Some(true), Some(false)));
+    let said = std::fs::read_to_string(&file).unwrap();
+    assert!(said.contains("tables/orders.json") && said.contains("plugins/x.wasm") && !said.contains("runs/t1") && !said.contains("going/") && !said.contains("out/all.json"), "{said}");
+    assert!(std::fs::read_to_string(home.join("out").join("with.json")).is_err());
+    assert!(crate::backup::make(&home, &home.join("out").join("with.json"), true).unwrap()["files"].as_u64() > made["files"].as_u64());
+    // Back into an empty folder: every file is there again, byte for byte.
+    let fresh = home.join("elsewhere");
+    let r = crate::backup::restore(&file, &fresh).unwrap();
+    assert_eq!(r["restored"], made["files"]);
+    assert_eq!(std::fs::read(fresh.join("plugins").join("x.wasm")).unwrap(), [0, 159, 146, 150]);
+    assert_eq!(std::fs::read(fresh.join("tables").join("orders.json")).unwrap(), b"[1,2]");
+    // A second restore replaces nothing, even a file changed since.
+    store::write_whole(&fresh.join("tables").join("orders.json"), b"[1,2,3]").unwrap();
+    let again = crate::backup::restore(&file, &fresh).unwrap();
+    assert_eq!((again["restored"].as_i64(), again["already_there"].as_array().map(|a| a.len() as u64)), (Some(0), made["files"].as_u64()));
+    assert_eq!(std::fs::read(fresh.join("tables").join("orders.json")).unwrap(), b"[1,2,3]");
+    // A backup someone tampered with cannot write outside the data folder.
+    let evil = home.join("out").join("evil.json");
+    store::write_whole(&evil, json!({"joyflow_backup": 1, "files": {"../escaped.txt": {"t": "x"}, "/tmp/abs.txt": {"t": "x"}, "a\\..\\b": {"t": "x"}, "fine.txt": {"t": "ok"}}}).to_string().as_bytes()).unwrap();
+    let r = crate::backup::restore(&evil, &fresh).unwrap();
+    assert_eq!((r["restored"].as_i64(), r["refused"].as_array().map(|a| a.len())), (Some(1), Some(3)));
+    assert!(!home.join("escaped.txt").exists() && fresh.join("fine.txt").exists());
+    assert!(crate::backup::restore(&home.join("tables").join("orders.json"), &fresh).unwrap_err().contains("not a Joy Flow backup"));
+    // The health check says the engine is not running here, in words, and counts the workflow.
+    let d = crate::backup::doctor(1);
+    let line = |name: &str| d["checks"].as_array().unwrap().iter().find(|c| c["check"] == name).cloned().unwrap();
+    assert_eq!(line("Data folder")["ok"], true);
+    assert!(crate::expr::text(&line("Workflows")["note"]).starts_with("1 saved"));
+    assert_eq!((line("Engine")["ok"].as_bool(), d["ok"].as_bool()), (Some(false), Some(false)));
+    drop(h);
+}
