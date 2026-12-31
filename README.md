@@ -171,7 +171,12 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 
 - **When something happens in JoyCreate** (`trigger.joycreate`): a start step for when Joy Flow runs beside JoyCreate. JoyCreate says what happened (`POST /api/events`) and every switched-on workflow that waits for that event starts with its details. The events: `mail:new`, `crm:lead`, `desk:ticket`, `calendar:soon`, `calendar:ended`, `sale:made`, `form:sent`, `file:shared`, `file:new`, `web:changed`, `reminder:due`. "Only if it mentions" narrows a start to entries that have that text. One workflow is started this way at most 60 times an hour.
 
-## Coming next: runs that carry on after a stop
+## Built since 0.8.0
+
+Everything from here to "The API on port 5670" is built, tested and on the main branch. It is not in a
+released program yet: the newest release is still 0.8.0, so build from source to use it.
+
+### Runs that carry on after a stop
 
 - **A run is no longer lost when Joy Flow stops in the middle of it** (a crash, a power cut, a restart, an update). Under `joyflow serve` a run's place is written down as it goes (`going/RUN.json`: what the steps so far gave and what is next). At the next start, every run that was going carries on from the step it was on, under the same run id; its record gets `carried_on: N`. The steps before that one are not done again. The step that was going is done again, since nobody can know how far it got.
 - The place is written before every step that changes something outside the run, and at most every quarter second through steps that only shape data, so the cost is small.
@@ -179,19 +184,19 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `settings.after_stop: "leave"` (Settings: untick "carry the run on when it is back") keeps the old way for a workflow where doing a step twice would do harm: the run is marked `interrupted` and stays so.
 - A web call that was waiting for the run's answer when Joy Flow stopped gets no answer; the run still finishes.
 
-## Coming next: limits for each workflow
+### Limits for each workflow
 
 - **Most runs at once** (`settings.at_once: N`): no more than N runs of the workflow work at the same time; the rest show as `queued` and go when one ends. Good for a workflow that talks to a service that allows one call at a time.
 - **Most starts a minute** (`settings.per_minute: N`): once the workflow has been started N times in the last minute by web calls, forms, schedules or events, the next start is turned away. A web call gets `429` with a plain message. Runs started by hand or through `POST /api/workflows/ID/run` are not counted.
 - **The same call twice starts one run.** A web call to `/webhook/PATH` that carries an `Idempotency-Key` header (or `X-Idempotency-Key`) is remembered for a day in `calls/WORKFLOW.json`. The same key again starts nothing and is answered `200 {"run": ID, "status": "duplicate"}` with the first run's id. Payment and shop services send such a key when they try a call again.
 
-## Coming next: the run board
+### The run board
 
 - **All runs, searchable.** "All runs" in the editor has a box to find runs by anything: the workflow's name, an error, or data a step worked on (a customer's name, an order number), and a list to show only the failed, the ones going now, and so on. `GET /api/runs` takes `status` (`failed` means error or interrupted) and `search`; the newest 5000 runs are looked through.
 - **How each workflow is doing.** Above the list: runs, failures and the share that failed, the usual and the slowest time and the last error of every workflow over the last day, 7 or 30 days, worst first. `GET /api/stats?days=7` gives the same, and so does the MCP tool `run_stats`.
 - **A note each morning when something failed.** Once a day, from eight by this computer's clock, one notification names the workflows that failed in the last day. Nothing is sent when all went well. `JOYFLOW_DAILY_NOTE=off` switches it off.
 
-## Coming next: tables
+### Tables
 
 - **Tables of Joy Flow's own.** A workflow can keep rows between runs (customers, orders it has seen, a to-do list) with nothing to set up. One table is one plain file, `tables/NAME.json`; every row gets an `id` that is never used twice, and `created` and `updated`.
 - **The Table step** (`data.table`): `add a row`, `find rows`, `change rows`, `add or change` (change the row if it is there, else add it), `remove rows`, `count rows`. Rows are picked by one column's value (`field`, `equals`), or `id`. The columns to set are written like Set fields, or the whole item becomes the row. Items that find or change nothing go out of the `none` output, so "not there yet" and "there" can take different paths. A table is made the first time a row is added.
@@ -199,7 +204,7 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 - `joyflow table [list | show NAME | csv NAME | remove NAME]`.
 - A table holds up to 100,000 rows; past that, use the PostgreSQL step.
 
-## Coming next: tests for workflows
+### Tests for workflows
 
 - **A workflow carries its own tests**, under `tests`. Each has a `name`, the `data` to start with (and `trigger`, the start step, if there are several), optional `pins`, and what to `expect`:
 
@@ -485,7 +490,7 @@ curl -H 'X-Joy-Flow: 1' -d '{"data":{"name":"Terry"}}' 'http://127.0.0.1:5670/ap
 | `GET /api/approvals`, `POST /api/approvals/ID` | Questions from "Wait for approval"; answer with `{"approve": true, "note": "..."}`. |
 | `GET /api/credentials`, `POST /api/credentials`, `POST /api/credentials/NAME/test`, `DELETE /api/credentials/NAME` | Saved sign-ins (connections). Secrets are sealed on disk and never sent back. |
 | `GET /api/ai-prices`, `PUT /api/ai-prices` | Your price list for AI models (dollars per million tokens in and out). |
-| `GET /api/ai-prices`, `PUT /api/ai-prices` | Your price list for AI models (dollars per million tokens in and out). |
+| `GET /api/doctor` | The health check: what works and what does not, in plain words. |
 | `GET /api/variables`, `PUT /api/variables` | The `$vars` object. |
 | `POST /api/build` | `{"text": "plain words", "current": workflow?, "ai": connection?}` gives a workflow for the canvas (not saved). |
 | `GET /api/templates`, `POST /api/templates/ID/use` | Ready-made workflows. |
@@ -536,7 +541,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (90 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (105 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.
