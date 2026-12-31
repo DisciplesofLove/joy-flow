@@ -2605,3 +2605,47 @@ fn a_form_can_have_pages_and_files() {
     assert!(crate::http::multipart("multipart/form-data", body).is_empty());
     assert!(crate::http::multipart("multipart/form-data; boundary=XX", b"--XX").is_empty());
 }
+
+#[test]
+fn workflows_are_kept_in_a_git_folder_and_run_records_leave_data_out() {
+    let _h = test_home("mirror");
+    let dir = store::home().join("mine");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "my own file").unwrap();
+    let has_git = std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().map(|s| s.success()).unwrap_or(false);
+    store::write_json(&store::home().join("variables.json"), &json!({"git_folder": dir.to_string_lossy()})).unwrap();
+    let names = || {
+        let mut n: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".json")).collect();
+        n.sort();
+        n
+    };
+    let commits = || String::from_utf8_lossy(&std::process::Command::new("git").arg("-C").arg(&dir).args(["log", "--format=%s"]).output().unwrap().stdout).lines().map(String::from).collect::<Vec<_>>();
+    let mut w = wf(&[("start", "trigger.manual", json!({}))], &[]);
+    w["name"] = json!("Daily Report!");
+    let w = store::save_workflow(w).unwrap();
+    let id = w["id"].as_str().unwrap().to_string();
+    assert_eq!(names(), [format!("daily-report--{id}.json")]);
+    let said = std::fs::read_to_string(dir.join(&names()[0])).unwrap();
+    assert!(said.contains("\"trigger.manual\"") && !said.contains("\"updated\""), "{said}");
+    // Saving again without a change adds nothing; a rename moves the file.
+    store::save_workflow(w.clone()).unwrap();
+    let mut renamed = w.clone();
+    renamed["name"] = json!("Weekly report");
+    store::save_workflow(renamed).unwrap();
+    assert_eq!(names(), [format!("weekly-report--{id}.json")]);
+    if has_git {
+        assert_eq!(commits(), ["Joy Flow: saved 'Weekly report'", "Joy Flow: saved 'Daily Report!'"]);
+    }
+    // Deleting takes the file out; the person's own file was never touched or committed.
+    assert!(store::delete_workflow(&id));
+    assert!(names().is_empty() && dir.join("notes.txt").exists());
+    if has_git {
+        assert_eq!(commits()[0], "Joy Flow: deleted 'Weekly report'");
+        let tracked = String::from_utf8_lossy(&std::process::Command::new("git").arg("-C").arg(&dir).args(["log", "--name-only", "--format="]).output().unwrap().stdout).to_string();
+        assert!(!tracked.contains("notes.txt"), "{tracked}");
+    }
+    // What is sent about a run has each step's name and counts, and none of the data.
+    let (record, _) = go(wf(&[("start", "trigger.manual", json!({"data": [{"card": "4111-SECRET"}]})), ("set", "data.set", json!({"fields": [{"name": "x", "value": "1"}]}))], &["start>set"]), vec![]);
+    let sent = crate::outside::run_summary(&record).to_string();
+    assert!(sent.contains("\"status\":\"success\"") && sent.contains("\"name\":\"set\"") && !sent.contains("SECRET"), "{sent}");
+}

@@ -52,6 +52,7 @@ mod oauth;
 mod openapi;
 mod pack;
 mod live;
+mod mirror;
 mod outside;
 mod paid;
 mod peer;

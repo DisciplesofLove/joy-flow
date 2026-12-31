@@ -225,6 +225,7 @@ pub fn save_workflow(mut w: Value) -> Result<Value, String> {
         }
     }
     write_json(&workflow_path(&id), &w)?;
+    crate::mirror::saved(&w);
     Ok(w)
 }
 
@@ -252,6 +253,8 @@ pub fn old_version(id: &str, version: &str) -> Option<Value> {
 
 pub fn delete_workflow(id: &str) -> bool {
     safe_id(id) && {
+        let name = workflow(id).map(|w| crate::expr::text(&w["name"])).unwrap_or_default();
+        crate::mirror::removed(id, &name);
         fs::remove_dir_all(home().join("runs").join(id)).ok();
         fs::remove_dir_all(home().join("history").join(id)).ok();
         fs::remove_file(workflow_path(id)).is_ok()

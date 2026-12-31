@@ -423,6 +423,21 @@ going on. A question of kind `(file)` lets the person add a file: it is kept in 
 `uploads` folder and the run gets `name`, `path`, `bytes` and `type`, ready for Read a file, an
 email attachment or an AI step. The whole form may carry at most 32 MB.
 
+### See what changed, keep workflows in Git, send run records out
+
+- **What changed.** History lists a workflow's earlier versions; "What changed" beside one shows,
+  in words, what differs from the canvas now: steps added, removed and renamed, each setting that
+  changed (before and after), connections made and cut, workflow settings.
+- **Workflows in a Git folder.** Set the variable `git_folder` to a folder of yours. Every save
+  writes the workflow there as one readable file (`name--id.json`); a rename moves it, a delete
+  removes it. When the folder is a Git folder, each change is also committed ("Joy Flow: saved
+  'Name'"). Joy Flow only adds and commits its own files, never yours, and never pushes.
+- **Run records to your own monitoring.** Set the variable `runs_to` to a web address and every
+  finished run's record is POSTed there as JSON: workflow, status, times, error, AI use, and each
+  step's name, kind, time and item counts. The data the steps worked on is not sent.
+  `runs_to_only: "failed"` sends failures only; `runs_to_header: "Name: value"` adds a header for a
+  listener that wants a key.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:

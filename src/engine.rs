@@ -561,6 +561,9 @@ pub fn run(mut start: Start, run_id: String, stop: Arc<AtomicBool>) -> (Value, R
         if record["status"] == "error" && exec.mode != "error" && exec.mode != "test" && !exec.only {
             on_failure(&record);
         }
+        if !parked && exec.mode != "test" && !exec.only {
+            crate::outside::tell_run(&record);
+        }
     }
     (record, result)
 }
