@@ -171,10 +171,9 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 
 - **When something happens in JoyCreate** (`trigger.joycreate`): a start step for when Joy Flow runs beside JoyCreate. JoyCreate says what happened (`POST /api/events`) and every switched-on workflow that waits for that event starts with its details. The events: `mail:new`, `crm:lead`, `desk:ticket`, `calendar:soon`, `calendar:ended`, `sale:made`, `form:sent`, `file:shared`, `file:new`, `web:changed`, `reminder:due`. "Only if it mentions" narrows a start to entries that have that text. One workflow is started this way at most 60 times an hour.
 
-## Built since 0.8.0
+## What 0.9.0 adds
 
-Everything from here to "The API on port 5670" is built, tested and on the main branch. It is not in a
-released program yet: the newest release is still 0.8.0, so build from source to use it.
+Everything from here to "The API on port 5670" is new in 0.9.0.
 
 ### Runs that carry on after a stop
 
