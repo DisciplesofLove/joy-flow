@@ -171,10 +171,9 @@ folder once, with what each flow's Remove duplicates and feed steps had already 
 
 - **When something happens in JoyCreate** (`trigger.joycreate`): a start step for when Joy Flow runs beside JoyCreate. JoyCreate says what happened (`POST /api/events`) and every switched-on workflow that waits for that event starts with its details. The events: `mail:new`, `crm:lead`, `desk:ticket`, `calendar:soon`, `calendar:ended`, `sale:made`, `form:sent`, `file:shared`, `file:new`, `web:changed`, `reminder:due`. "Only if it mentions" narrows a start to entries that have that text. One workflow is started this way at most 60 times an hour.
 
-## Built since 0.8.0
+## What 0.9.0 adds
 
-Everything from here to "The API on port 5670" is built, tested and on the main branch. It is not in a
-released program yet: the newest release is still 0.8.0, so build from source to use it.
+Everything from here to "The API on port 5670" is new in 0.9.0.
 
 ### Runs that carry on after a stop
 
@@ -449,7 +448,7 @@ Joy Flow is yours alone until you add someone. When others should reach it, thro
 
 ```
 joyflow people add Terry owner      # the first person must be an owner
-joyflow people add Dana runner      # prints Dana's key, once
+joyflow people add Dana runner [EMAIL]   # prints Dana's key, once
 joyflow people                      # who is added
 joyflow people remove Dana          # the key stops working at once
 joyflow people log                  # who changed what
@@ -468,7 +467,28 @@ Once at least one person is added, every call to `/api/` that does not come from
 
 Only a fingerprint (SHA-256) of each key is kept, in `people.json`. Every call that changes something is written to `audit.jsonl` with who made it, when and how it went (`GET /api/audit`, owners only; one older file is kept past 4 MB). `GET /api/me` says who a key belongs to.
 
-What this is not: an editor's workflow can do on this computer whatever its steps are permitted to do, so make someone an editor only if you would let them use the computer. There are no per-workflow or per-folder rights yet, and no sign-in through a company directory.
+What this is not: an editor's workflow can do on this computer whatever its steps are permitted to do, so make someone an editor only if you would let them use the computer.
+
+### A workflow for some people only
+
+In a workflow's **Settings**, an owner can tick "Only the people picked here may use this workflow" and give each person a part in it: see it, see and run it, or change it. In the file that is `settings.access`, for example `{"Dana": "runner", "Eve": "editor"}`.
+
+- Someone who is not picked does not see the workflow or its runs at all; its address answers "no such workflow".
+- Nobody gets more than their own role: a viewer picked as editor still only looks.
+- Owners always have everything, and only an owner can change the list. An editor's save keeps it as it was.
+- An empty list keeps the workflow for owners alone.
+
+This covers the workflow, its runs, tests, history and waiting approvals. Tables, connections and templates are shared by everyone whose role reaches them, and the totals on the runs board count every workflow.
+
+### Company sign-in
+
+Instead of handing out keys, an owner can let people sign in with the account their company already gives them. Anything that speaks OpenID Connect works: Google, Microsoft Entra, Okta, Auth0, Keycloak and others. In **People**, under "Company sign-in", enter the service's address (its issuer, for example `https://accounts.google.com`), the client ID and secret it made for Joy Flow, and register the return address shown there (`PUBLIC ADDRESS/signin/back`) with the service.
+
+- A person on the list with an email (`joyflow people add Dana runner dana@acme.com`) signs in as that person.
+- Optionally, everyone at one email domain is let in with a role you choose (editor at most; owners are always made by name).
+- The sign-in page then shows "Sign in with your company account" beside the key box. A sign-in lasts twelve hours, and ends at once when the person is removed.
+
+How it is checked: Joy Flow uses the code flow with PKCE, and takes the identity straight from the service's token address over TLS, which OpenID Connect accepts in place of checking the token's signature. The service's addresses must therefore be `https`. The issuer, audience, expiry, nonce and a confirmed email are all checked. The client secret is kept in `signin.json` (owner-only file) and never shown back. Not built: group-to-role mapping, SAML, and signing people out from the service's side (SCIM).
 
 ## Runs as OpenTelemetry traces
 
@@ -572,7 +592,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (106 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (107 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

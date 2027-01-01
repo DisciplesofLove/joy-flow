@@ -79,6 +79,8 @@ fn send(mut stream: &TcpStream, status: u16, kind: &str, extra: &[(String, Strin
         201 => "Created",
         202 => "Accepted",
         204 => "No Content",
+        302 => "Found",
+        401 => "Unauthorized",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
@@ -142,7 +144,7 @@ fn body_json(req: &Req) -> Result<Value, String> {
     serde_json::from_slice(&req.body).map_err(|e| format!("the data sent is not valid JSON: {e}"))
 }
 
-fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
+fn handle(stream: &TcpStream, mut req: Req, port: u16, open: bool) {
     let path = req.path.clone();
     if let Some(what) = path.strip_prefix("/api/peer/") {
         let body = body_json(&req).unwrap_or(Value::Null);
@@ -190,6 +192,23 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
             return fail(stream, 403, "Another web page may not use Joy Flow.");
         }
     }
+    // Company sign-in: off to the sign-in service, and back with who it is.
+    if req.method == "GET" && path == "/signin" {
+        return match crate::signin::start() {
+            Ok(to) => send(stream, 302, "text/plain", &[("Location".into(), to)], b""),
+            Err(why) => send(stream, 400, "text/html; charset=utf-8", &[], format!("<!doctype html><meta charset=utf-8><title>Joy Flow</title><body style=\"font:16px system-ui;max-width:520px;margin:12vh auto;padding:0 20px\"><h2>Could not sign in</h2><p>{}</p><p><a href=\"/\">Back</a></p>", html(&why)).as_bytes()),
+        };
+    }
+    if req.method == "GET" && path == "/signin/back" {
+        let page = match crate::signin::finish(&req.query) {
+            Ok((name, key)) => {
+                crate::people::note(&(name, "signed in".into()), &Req { method: "SIGNIN".into(), path: "company account".into(), query: Default::default(), headers: Default::default(), body: Vec::new() }, 200);
+                format!("<!doctype html><meta charset=utf-8><title>Joy Flow</title><script>localStorage.setItem(\"joyflow-key\",\"{key}\");location.replace(\"/\")</script>")
+            }
+            Err(why) => format!("<!doctype html><meta charset=utf-8><title>Joy Flow</title><body style=\"font:16px system-ui;max-width:520px;margin:12vh auto;padding:0 20px\"><h2>Could not sign in</h2><p>{}</p><p><a href=\"/\">Back</a></p>", html(&why)),
+        };
+        return send(stream, 200, "text/html; charset=utf-8", &[("Referrer-Policy".into(), "no-referrer".into())], page.as_bytes());
+    }
     // A service sends the browser back here after a one-click sign-in.
     if req.method == "GET" && path == "/oauth/callback" {
         let (status, html) = crate::oauth::finish(&req.query);
@@ -206,7 +225,7 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
     }
     let who = match crate::people::who(&req, this_computer) {
         Ok(w) => w,
-        Err((status, why)) => return fail(stream, status, &why),
+        Err((status, why)) => return reply(stream, status, &json!({"error": why, "company": crate::signin::on()})),
     };
     if req.method == "GET" && path == "/api/me" {
         return reply(stream, 200, &json!({"name": who.0, "role": who.1, "shared": !crate::people::list().is_empty()}));
@@ -215,8 +234,44 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
         crate::people::note(&who, &req, 403);
         return fail(stream, 403, &why);
     }
+    // Rights per workflow: a workflow kept for some people is not there for the others, and
+    // those it is for act in it with the role it gives them. Only an owner changes that list.
+    if who.1 != "owner" {
+        if let Some(w) = crate::people::workflow_of(&req) {
+            match crate::people::role_for(&who, &w) {
+                None => return fail(stream, 404, "There is no such workflow."),
+                Some(role) => {
+                    if let Err(why) = crate::people::may(&role, &req) {
+                        crate::people::note(&who, &req, 403);
+                        return fail(stream, 403, &format!("{why} (That is your part in this workflow.)"));
+                    }
+                }
+            }
+            if req.method == "PUT" {
+                if let Ok(mut b) = serde_json::from_slice::<Value>(&req.body) {
+                    if b.is_object() {
+                        if !b["settings"].is_object() {
+                            b["settings"] = json!({});
+                        }
+                        match w["settings"].get("access") {
+                            Some(a) => b["settings"]["access"] = a.clone(),
+                            None => {
+                                b["settings"].as_object_mut().map(|s| s.remove("access"));
+                            }
+                        }
+                        req.body = b.to_string().into_bytes();
+                    }
+                }
+            }
+        }
+    }
     match api(&req) {
-        Ok((status, v)) => {
+        Ok((status, mut v)) => {
+            if req.method == "GET" && path == "/api/workflows" {
+                crate::people::only_theirs(&who, &mut v, "id");
+            } else if req.method == "GET" && (path == "/api/runs" || path == "/api/approvals") {
+                crate::people::only_theirs(&who, &mut v, "workflow_id");
+            }
             crate::people::note(&who, &req, status);
             reply(stream, status, &v)
         }
@@ -252,9 +307,11 @@ fn api(req: &Req) -> Api {
         ("GET", ["people"]) => Ok((200, json!({"people": crate::people::shown(), "roles": crate::people::ROLES}))),
         ("POST", ["people"]) => {
             let b = body_json(req).map_err(bad)?;
-            crate::people::add(&text(&b["name"]), b["role"].as_str().unwrap_or("viewer")).map(|v| (200, v)).map_err(bad)
+            crate::people::add_with(&text(&b["name"]), b["role"].as_str().unwrap_or("viewer"), b["email"].as_str().unwrap_or(""), b["key"] != false).map(|v| (200, v)).map_err(bad)
         }
         ("DELETE", ["people", name]) => crate::people::remove(name).map(|_| (200, json!({"ok": true}))).map_err(bad),
+        ("GET", ["signin"]) => Ok((200, crate::signin::shown())),
+        ("PUT", ["signin"]) => crate::signin::set(&body_json(req).map_err(bad)?).map(|v| (200, v)).map_err(bad),
         ("GET", ["audit"]) => Ok((200, crate::people::audit(req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200usize).min(2000)))),
         ("GET", ["doctor"]) => Ok((200, crate::backup::doctor(crate::outside::port()))),
         // JoyCreate, running beside Joy Flow, says something happened.
