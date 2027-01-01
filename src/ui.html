@@ -118,8 +118,9 @@ textarea.code{min-height:220px;white-space:pre;tab-size:2}
     <button onclick="showSignins()">Connections</button>
     <button onclick="showApps()">Apps</button>
     <button onclick="showMore()">Plug-ins and sharing</button>
+    <button id="pplb" onclick="showPeople()">People</button>
     <button onclick="importWf()">Import a workflow file</button>
-    <div id="stat" class="help" title="Click for a health check" style="cursor:pointer"></div>
+    <div id="stat" class="help" title="Click for a health check" style="cursor:pointer"></div><div id="meline" class="help"></div>
   </div>
 </div>
 <div id="main">
@@ -161,8 +162,10 @@ const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 const COL={Start:"var(--start)",Data:"var(--data)",Logic:"var(--logic)",Actions:"var(--act)",AI:"var(--ai)",Files:"var(--files)",System:"var(--sys)"};
 let kinds=[],kmap={},wfs=[],cur=null,sel=null,dirty=false,lastRun=null,view={x:60,y:60,z:1},creds=[],tab="settings";
 async function api(method,path,body){
-  const r=await fetch("/api/"+path,{method,headers:{"X-Joy-Flow":"1","Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
+  const hd={"X-Joy-Flow":"1","Content-Type":"application/json"};const mykey=localStorage.getItem("joyflow-key");if(mykey)hd["X-Joy-Key"]=mykey;
+  const r=await fetch("/api/"+path,{method,headers:hd,body:body===undefined?undefined:JSON.stringify(body)});
   const j=await r.json().catch(()=>({error:"The engine sent something unreadable."}));
+  if(r.status==401){const k=await askKey(j.error);if(k){localStorage.setItem("joyflow-key",k);return api(method,path,body)}}
   if(!r.ok)throw new Error(j.error||("Error "+r.status));
   return j;
 }
@@ -192,7 +195,7 @@ function uid(){return "n"+Date.now().toString(36)+Math.random().toString(36).sli
 
 async function boot(){
   kinds=await api("GET","node-types");kinds.forEach(k=>kmap[k.type]=k);
-  $("#stat").onclick=showDoctor;
+  $("#stat").onclick=showDoctor;whoAmI();
   drawPalette();await loadList();
   // #w=ID opens that workflow (JoyCreate links straight to one).
   const want=new URLSearchParams(location.hash.slice(1)).get("w");
@@ -379,6 +382,21 @@ function pickBox(n,pb){if(n.type.startsWith("trigger."))return;const ups=before(
   if(!any)box.append(el("div","help","Run the workflow once (or pin test data on a step). The fields of the steps before this one then show here, and a click puts one into the box you are typing in."));
   else box.append(el("div","help","Click a box above, then click a field here to put it in. The grey words are what it held in the last run."));
   pb.append(box)}
+let asking=null;
+function askKey(why){if(asking)return asking;asking=new Promise(done=>{const w=el("div");w.id="keyask";w.style.cssText="position:fixed;inset:0;background:#000a;z-index:99;display:flex;align-items:center;justify-content:center";
+  w.innerHTML=`<div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px;width:420px;max-width:92vw"><h3 style="margin-top:0">Sign in</h3><div class="help" id="kwhy"></div><label class="f">Your key</label><input id="kin" type="password" placeholder="jf_..." autocomplete="off" style="width:100%"><div style="margin-top:14px;text-align:right"><button class="primary" id="kgo">Sign in</button></div></div>`;
+  document.body.append(w);w.querySelector("#kwhy").textContent=why||"This Joy Flow is shared: sign in with your key.";const fin=()=>{const v=w.querySelector("#kin").value.trim();if(!v)return;w.remove();asking=null;done(v)};w.querySelector("#kgo").onclick=fin;w.querySelector("#kin").onkeydown=e=>{if(e.key=="Enter")fin()};w.querySelector("#kin").focus()});return asking}
+let me={name:"",role:"owner",shared:false};
+async function whoAmI(){try{me=await api("GET","me");const b=$("#pplb");if(b)b.style.display=me.role=="owner"?"":"none";const s=$("#meline");if(s)s.textContent=me.shared?"Signed in as "+me.name+" ("+me.role+")":""}catch(e){}}
+async function showPeople(){try{const d=await api("GET","people");const rows=d.people.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.role)}</td><td class="help">${esc(p.added?new Date(p.added).toLocaleDateString():"")}</td><td style="text-align:right"><button data-pr="${esc(p.name)}">Remove</button></td></tr>`).join("");
+  modal(`<h3 style="margin-top:0">People</h3><div class="help">${d.people.length?"Everyone who reaches this Joy Flow from another computer signs in with their own key and can do what their role allows. On this computer itself you stay the owner without a key.":"Nobody is added, so Joy Flow is yours alone. Add people when others should reach it through a cloud address or the network. The first person must be an owner."}</div>
+  <table style="margin-top:8px">${rows}</table>
+  <label class="f">Add a person (or give someone a new key)</label><div class="frow"><input id="ppn" placeholder="Name"><select id="ppr">${d.roles.map(r=>`<option>${r}</option>`).join("")}</select><button class="primary" id="ppa">Add</button></div>
+  <div class="help"><b>owner</b>: everything. <b>editor</b>: make, change and run workflows and tables. <b>runner</b>: run saved workflows, stop runs, answer approvals. <b>viewer</b>: look only. An editor's workflow can do on this computer whatever its steps can, so make someone an editor only if you would let them use this computer.</div><div id="ppk"></div>
+  <label class="f">Who changed what</label><div id="ppl" class="help">...</div><div style="margin-top:12px;text-align:right"><button onclick="closeModal()">Close</button></div>`);
+  $("#ppa").onclick=async()=>{try{const r=await api("POST","people",{name:$("#ppn").value,role:$("#ppr").value});await showPeople();$("#ppk").innerHTML=`<label class="f">Key for ${esc(r.name)} (shown this once: copy it and give it to them)</label><input readonly value="${esc(r.key)}" style="width:100%" onclick="this.select()">`;whoAmI()}catch(e){fail(e)}};
+  document.querySelectorAll("#mbody [data-pr]").forEach(b=>b.onclick=async()=>{try{await api("DELETE","people/"+encodeURIComponent(b.dataset.pr));showPeople();whoAmI()}catch(e){fail(e)}});
+  const a=await api("GET","audit?limit=30");$("#ppl").innerHTML=a.length?"<table>"+a.map(l=>`<tr><td>${esc(new Date(l.at).toLocaleString())}</td><td>${esc(l.who)}</td><td>${esc(l.did)}</td><td>${l.status>=400?"refused ("+l.status+")":"done"}</td></tr>`).join("")+"</table>":"Nothing yet."}catch(e){fail(e)}}
 async function showDoctor(){try{const d=await api("GET","doctor");modal(`<h3 style="margin-top:0">Health check</h3><div class="help">${d.ok?"Everything needed is working.":d.problems+" thing"+(d.problems==1?"":"s")+" to fix."} Joy Flow ${esc(d.version)}.</div><div id="doc">${d.checks.map(c=>`<div class="frow" style="align-items:flex-start;margin-top:8px"><b style="min-width:20px;color:${c.ok===true?"var(--ok,#2fbf71)":c.ok===false?"var(--bad)":"var(--dim)"}">${c.ok===true?"✓":c.ok===false?"✗":"•"}</b><div><b>${esc(c.check)}</b><div class="help">${esc(c.note)}</div></div></div>`).join("")}</div><div class="help" style="margin-top:12px">To keep a copy of everything, run <b>joyflow backup</b> in a terminal; <b>joyflow restore FILE</b> puts it back.</div>`)}catch(e){fail(e)}}
 async function runNow(){if(!cur)return;if(!(await save()))return;const b=$("#runbtn");b.disabled=true;const bar=$("#runbar");bar.style.display="block";bar.innerHTML="Running...";
   try{const r=await api("POST","workflows/"+cur.id+"/run",{draft:true});await follow(r.run)}catch(e){fail(e);bar.style.display="none"}b.disabled=false}

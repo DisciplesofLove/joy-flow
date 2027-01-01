@@ -55,6 +55,7 @@ mod live;
 mod mirror;
 mod outside;
 mod paid;
+mod people;
 mod peer;
 mod perms;
 mod plugin;
@@ -541,6 +542,33 @@ fn real_main() -> Result<(), String> {
             println!("{}", expr::eval(&arg(1)?, &S(item))?);
             Ok(())
         }
+        "people" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("add") => {
+                    let r = people::add(&arg(2)?, args.get(3).map(|s| s.as_str()).unwrap_or("viewer"))?;
+                    println!("{} is added as {}. Their key, shown this once:\n\n  {}\n\nThey type it into the editor when it asks, or send it as the X-Joy-Key header.", expr::text(&r["name"]), expr::text(&r["role"]), expr::text(&r["key"]));
+                }
+                Some("remove") => {
+                    people::remove(&arg(2)?)?;
+                    println!("removed; their key no longer works");
+                }
+                Some("log") => {
+                    for l in people::audit(50).as_array().into_iter().flatten().rev() {
+                        println!("{}  {:<16} {:<7} {}  ({})", expr::text(&l["at"]), expr::text(&l["who"]), expr::text(&l["role"]), expr::text(&l["did"]), l["status"]);
+                    }
+                }
+                _ => {
+                    let all = people::list();
+                    if all.is_empty() {
+                        println!("Nobody is added: Joy Flow is yours alone. `joyflow people add NAME owner` adds the first person (roles: owner, editor, runner, viewer).");
+                    }
+                    for p in all {
+                        println!("{:<24} {}", expr::text(&p["name"]), expr::text(&p["role"]));
+                    }
+                }
+            }
+            Ok(())
+        }
         "backup" => {
             let with_runs = args.iter().any(|a| a == "--with-runs");
             let file = args.iter().skip(1).find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| format!("joyflow-backup-{}.json", clock::format(clock::now_ms(), "%Y-%m-%d-%H%M")));
@@ -601,6 +629,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
+            println!("  joyflow people [add NAME ROLE | remove NAME | log]   others who may use this Joy Flow, each with a key and a role");
             println!("  joyflow backup [FILE] [--with-runs] | restore FILE | doctor   everything in one file, back again, and a health check");
             println!("  joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]");
             println!("  joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy");

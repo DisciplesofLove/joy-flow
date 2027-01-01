@@ -2649,3 +2649,64 @@ fn workflows_are_kept_in_a_git_folder_and_run_records_leave_data_out() {
     let sent = crate::outside::run_summary(&record).to_string();
     assert!(sent.contains("\"status\":\"success\"") && sent.contains("\"name\":\"set\"") && !sent.contains("SECRET"), "{sent}");
 }
+
+#[test]
+fn people_have_keys_and_roles_and_runs_make_traces() {
+    let _h = test_home("people");
+    let call = |method: &str, path: &str, key: &str, body: &str| {
+        let mut headers = std::collections::HashMap::new();
+        if !key.is_empty() {
+            headers.insert("x-joy-key".to_string(), key.to_string());
+        }
+        crate::http::Req { method: method.into(), path: path.into(), query: Default::default(), headers, body: body.as_bytes().to_vec() }
+    };
+    // With nobody added, every call is the owner's, as before.
+    assert_eq!(crate::people::who(&call("GET", "/api/workflows", "", ""), false).unwrap().1, "owner");
+    // The first person must be an owner.
+    assert!(crate::people::add("Eve", "editor").is_err());
+    let key = |name: &str, role: &str| crate::people::add(name, role).unwrap()["key"].as_str().unwrap().to_string();
+    let (owner, editor, runner, viewer) = (key("Terry", "owner"), key("Eve", "editor"), key("Rita", "runner"), key("Vic", "viewer"));
+    // Keys are not kept, only their fingerprints.
+    let kept = std::fs::read_to_string(store::home().join("people.json")).unwrap();
+    assert!(!kept.contains(&owner) && !crate::people::shown().to_string().contains("sha256"));
+    // From outside a key is needed; on this computer itself it is not.
+    assert_eq!(crate::people::who(&call("GET", "/api/workflows", "", ""), false).unwrap_err().0, 401);
+    assert_eq!(crate::people::who(&call("GET", "/api/workflows", "jf_wrong", ""), false).unwrap_err().0, 401);
+    assert_eq!(crate::people::who(&call("GET", "/api/workflows", "", ""), true).unwrap().1, "owner");
+    let may = |key: &str, method: &str, path: &str, body: &str| {
+        let req = call(method, path, key, body);
+        let who = crate::people::who(&req, false).unwrap();
+        crate::people::may(&who.1, &req).is_ok()
+    };
+    assert!(may(&viewer, "GET", "/api/workflows", "") && !may(&viewer, "POST", "/api/workflows/w1/run", "{}") && !may(&viewer, "GET", "/api/variables", ""));
+    assert!(may(&runner, "POST", "/api/workflows/w1/run", "{}") && may(&runner, "POST", "/api/runs/r1/stop", ""));
+    assert!(!may(&runner, "POST", "/api/workflows/w1/run", "{\"workflow\":{}}") && !may(&runner, "DELETE", "/api/workflows/w1", ""));
+    assert!(may(&editor, "PUT", "/api/workflows/w1", "{}") && !may(&editor, "POST", "/api/people", "{}") && !may(&editor, "PUT", "/api/credentials/x", "{}") && !may(&editor, "GET", "/api/audit", ""));
+    assert!(may(&owner, "POST", "/api/people", "{}"));
+    // A new key for the same name replaces the old one; the last owner cannot be removed while others stay.
+    let again = key("vic", "runner");
+    assert!(crate::people::who(&call("GET", "/api/me", &viewer, ""), false).is_err());
+    assert_eq!(crate::people::who(&call("GET", "/api/me", &again, ""), false).unwrap(), ("vic".to_string(), "runner".to_string()));
+    assert!(crate::people::remove("Terry").is_err());
+    // What changed is written down with who did it; looking is not.
+    let req = call("DELETE", "/api/workflows/w1", &editor, "");
+    crate::people::note(&("Eve".into(), "editor".into()), &req, 200);
+    crate::people::note(&("Eve".into(), "editor".into()), &call("GET", "/api/workflows", &editor, ""), 200);
+    let log = crate::people::audit(10);
+    assert_eq!(log.as_array().unwrap().len(), 1);
+    assert_eq!(log[0]["who"], "Eve");
+    assert_eq!(log[0]["did"], "DELETE /api/workflows/w1");
+
+    // A run as an OpenTelemetry trace: one span for the run, one for each step under it, no data.
+    let (record, _) = go(wf(&[("start", "trigger.manual", json!({"data": [{"card": "4111-SECRET"}]})), ("set", "data.set", json!({"fields": [{"name": "x", "value": "1"}]}))], &["start>set"]), vec![json!({"card": "4111-SECRET"})]);
+    let t = crate::outside::trace(&record);
+    let spans = t["resourceSpans"][0]["scopeSpans"][0]["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 3, "{t}");
+    assert_eq!(spans[0]["traceId"].as_str().unwrap().len(), 32);
+    assert_eq!(spans[1]["spanId"].as_str().unwrap().len(), 16);
+    assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
+    assert_eq!(spans[1]["traceId"], spans[0]["traceId"]);
+    assert_eq!(spans[0]["status"]["code"], 1);
+    assert!(spans[0]["endTimeUnixNano"].as_str().unwrap().parse::<u64>().unwrap() >= spans[0]["startTimeUnixNano"].as_str().unwrap().parse::<u64>().unwrap());
+    assert!(!t.to_string().contains("SECRET"));
+}

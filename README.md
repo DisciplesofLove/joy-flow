@@ -443,6 +443,37 @@ email attachment or an AI step. The whole form may carry at most 32 MB.
   `runs_to_only: "failed"` sends failures only; `runs_to_header: "Name: value"` adds a header for a
   listener that wants a key.
 
+## People and roles
+
+Joy Flow is yours alone until you add someone. When others should reach it, through a cloud address, a tunnel or the network, give each person a key and a role of their own:
+
+```
+joyflow people add Terry owner      # the first person must be an owner
+joyflow people add Dana runner      # prints Dana's key, once
+joyflow people                      # who is added
+joyflow people remove Dana          # the key stops working at once
+joyflow people log                  # who changed what
+```
+
+The editor has the same under **People** (owners only). Adding a name again gives that person a new key and takes the old one away.
+
+| Role | May |
+|---|---|
+| owner | everything, including people, connections, variables, sharing, plug-ins |
+| editor | make, change, delete and run workflows, tables, tests |
+| runner | see workflows and runs, run saved workflows, stop runs, answer approvals |
+| viewer | see workflows and runs; not variables, not waiting approvals |
+
+Once at least one person is added, every call to `/api/` that does not come from this computer itself must carry a key, as the header `X-Joy-Key: jf_...` or `Authorization: Bearer jf_...`; the editor asks for it and keeps it in the browser. A call made on this computer to `127.0.0.1` stays the owner's without a key, so the command line, `joyflow mcp` and JoyCreate work as before. A call that arrives through `JOYFLOW_ALLOW_HOST` or carries `X-Forwarded-For` counts as coming from outside. Webhook, form, chat and answer addresses are not part of this: they keep their own keys and signatures.
+
+Only a fingerprint (SHA-256) of each key is kept, in `people.json`. Every call that changes something is written to `audit.jsonl` with who made it, when and how it went (`GET /api/audit`, owners only; one older file is kept past 4 MB). `GET /api/me` says who a key belongs to.
+
+What this is not: an editor's workflow can do on this computer whatever its steps are permitted to do, so make someone an editor only if you would let them use the computer. There are no per-workflow or per-folder rights yet, and no sign-in through a company directory.
+
+## Runs as OpenTelemetry traces
+
+`GET /api/runs/ID/trace` gives a run as an OpenTelemetry trace in the JSON a collector accepts at `/v1/traces`: one span for the run and one under it for each step, with times, tries, errors and AI use, and none of the data that went through. To send every finished run that way, set the variable `runs_to` to your collector's address (for example `http://127.0.0.1:4318/v1/traces`) and `runs_to_form` to `opentelemetry`; `runs_to_only` and `runs_to_header` work as for plain run records.
+
 ## The API on port 5670
 
 `joyflow serve` listens on `127.0.0.1:5670` only. Everything is JSON. The rules:
@@ -541,7 +572,7 @@ get_run.
 
 ## Tests
 
-`cargo test` (105 tests). The Browser step runs against a real Chromium when one is found,
+`cargo test` (106 tests). The Browser step runs against a real Chromium when one is found,
 and PostgreSQL against a real server when `JOYFLOW_TEST_PG` is set. The S3 signature is
 checked against AWS's published example, which is why AWS's documented example key
 (`AKIAIOSFODNN7EXAMPLE`) appears in `src/tests.rs`; it is not a real key.

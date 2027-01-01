@@ -177,6 +177,9 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
     }
     // Everything else is for this computer's own editor.
     let mut mine = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    // A call made on this computer to its own address is the owner's, as it always was. One that
+    // came through a front door, a tunnel or the network is somebody else until a key says who.
+    let this_computer = mine.contains(&host) && !through_door && !req.headers.contains_key("x-forwarded-for") && stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
     mine.extend(extra);
     if !open && !mine.contains(&host) {
         return fail(stream, 403, "Joy Flow's editor only answers on this computer. (A cloud front door's host name goes in JOYFLOW_ALLOW_HOST.)");
@@ -201,9 +204,26 @@ fn handle(stream: &TcpStream, req: Req, port: u16, open: bool) {
     if req.method != "GET" && !req.headers.contains_key("x-joy-flow") {
         return fail(stream, 403, "This call is missing the X-Joy-Flow header.");
     }
+    let who = match crate::people::who(&req, this_computer) {
+        Ok(w) => w,
+        Err((status, why)) => return fail(stream, status, &why),
+    };
+    if req.method == "GET" && path == "/api/me" {
+        return reply(stream, 200, &json!({"name": who.0, "role": who.1, "shared": !crate::people::list().is_empty()}));
+    }
+    if let Err(why) = crate::people::may(&who.1, &req) {
+        crate::people::note(&who, &req, 403);
+        return fail(stream, 403, &why);
+    }
     match api(&req) {
-        Ok((status, v)) => reply(stream, status, &v),
-        Err((status, why)) => fail(stream, status, &why),
+        Ok((status, v)) => {
+            crate::people::note(&who, &req, status);
+            reply(stream, status, &v)
+        }
+        Err((status, why)) => {
+            crate::people::note(&who, &req, status);
+            fail(stream, status, &why)
+        }
     }
 }
 
@@ -229,6 +249,13 @@ fn api(req: &Req) -> Api {
     match (m, parts.as_slice()) {
         ("GET", ["status"]) => Ok((200, json!({"name": "Joy Flow", "version": env!("CARGO_PKG_VERSION"), "home": store::home().to_string_lossy(), "max_runs": engine::max_runs(), "going": engine::going().into_iter().map(|(r, w)| json!({"run": r, "workflow": w})).collect::<Vec<_>>(), "engine": nodes::engine_url(), "default_ai": nodes::default_ai(), "time": crate::clock::iso(crate::clock::now_ms()), "approvals": std::fs::read_dir(store::home().join("approvals")).into_iter().flatten().flatten().filter_map(|e| store::read_json(&e.path())).filter(|a| a["status"] == "waiting").count()}))),
         ("GET", ["node-types"]) => Ok((200, nodes::catalog())),
+        ("GET", ["people"]) => Ok((200, json!({"people": crate::people::shown(), "roles": crate::people::ROLES}))),
+        ("POST", ["people"]) => {
+            let b = body_json(req).map_err(bad)?;
+            crate::people::add(&text(&b["name"]), b["role"].as_str().unwrap_or("viewer")).map(|v| (200, v)).map_err(bad)
+        }
+        ("DELETE", ["people", name]) => crate::people::remove(name).map(|_| (200, json!({"ok": true}))).map_err(bad),
+        ("GET", ["audit"]) => Ok((200, crate::people::audit(req.query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200usize).min(2000)))),
         ("GET", ["doctor"]) => Ok((200, crate::backup::doctor(crate::outside::port()))),
         // JoyCreate, running beside Joy Flow, says something happened.
         ("POST", ["events"]) => {
@@ -511,6 +538,7 @@ fn api(req: &Req) -> Api {
             Ok((200, store::run_stats(crate::clock::now_ms() - (days * 86_400_000.0) as i64)))
         }
         ("GET", ["runs", id]) => store::find_run(id).map(|r| (200, r)).ok_or(missing("run")),
+        ("GET", ["runs", id, "trace"]) => store::find_run(id).map(|r| (200, crate::outside::trace(&r))).ok_or(missing("run")),
         ("GET", ["runs", id, "receipt"]) => {
             let r = store::find_run(id).ok_or(missing("run"))?;
             if r["receipt"].is_null() {
