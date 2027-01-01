@@ -113,7 +113,8 @@ pub fn tell_run(record: &Value) {
     if text(&vars["runs_to_only"]).trim() == "failed" && record["status"] != "error" {
         return;
     }
-    let body = run_summary(record).to_string();
+    let otel = text(&vars["runs_to_form"]).trim().eq_ignore_ascii_case("opentelemetry");
+    let body = if otel { trace(record) } else { run_summary(record) }.to_string();
     let header = text(&vars["runs_to_header"]);
     // From the command line the program is about to end, so the record goes out before it does, once.
     let serving = crate::engine::SERVING.load(Ordering::Relaxed);
@@ -144,4 +145,63 @@ pub fn tell_run(record: &Value) {
     } else {
         work();
     }
+}
+
+fn hex_of(words: &str, n: usize) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, words.as_bytes());
+    d.as_ref().iter().take(n).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A run as an OpenTelemetry trace, in the JSON that a collector takes at /v1/traces: one span
+/// for the run and one under it for each step. Like the run record, it carries no step data.
+pub fn trace(record: &Value) -> Value {
+    let attr = |k: &str, v: &Value| match v {
+        Value::Number(n) if n.is_i64() || n.is_u64() => json!({"key": k, "value": {"intValue": n.to_string()}}),
+        Value::Number(n) => json!({"key": k, "value": {"doubleValue": n}}),
+        Value::Bool(b) => json!({"key": k, "value": {"boolValue": b}}),
+        v => json!({"key": k, "value": {"stringValue": text(v)}}),
+    };
+    let nano = |ms: i64| format!("{}000000", ms.max(0));
+    let run = text(&record["id"]);
+    let trace_id = hex_of(&run, 16);
+    let root = hex_of(&format!("{run}/run"), 8);
+    let start = crate::clock::parse_iso(&text(&record["started"])).unwrap_or(0);
+    let status = |failed: bool, why: &Value| if failed { json!({"code": 2, "message": text(why).chars().take(500).collect::<String>()}) } else { json!({"code": 1}) };
+    let mut attrs = vec![
+        attr("joyflow.run.id", &record["id"]),
+        attr("joyflow.workflow.id", &record["workflow_id"]),
+        attr("joyflow.workflow.name", &record["workflow_name"]),
+        attr("joyflow.run.mode", &record["mode"]),
+        attr("joyflow.run.status", &record["status"]),
+    ];
+    if let Some(ai) = record["ai"].as_object() {
+        for k in ["calls", "tokens_in", "tokens_out", "cost_usd"] {
+            if ai.get(k).map(|v| v.is_number()).unwrap_or(false) {
+                attrs.push(attr(&format!("joyflow.ai.{k}"), &ai[k]));
+            }
+        }
+    }
+    let mut spans = vec![json!({
+        "traceId": trace_id, "spanId": root, "name": text(&record["workflow_name"]), "kind": 2,
+        "startTimeUnixNano": nano(start), "endTimeUnixNano": nano(start + record["ms"].as_i64().unwrap_or(0)),
+        "attributes": attrs, "status": status(record["status"] == "error", &record["error"]),
+    })];
+    for (i, step) in record["steps"].as_array().into_iter().flatten().enumerate() {
+        let at = start + step["at"].as_i64().unwrap_or(0);
+        let mut a = vec![attr("joyflow.step.id", &step["node"]), attr("joyflow.step.type", &step["type"]), attr("joyflow.step.items_in", &step["items_in"]), attr("joyflow.step.tries", &step["tries"])];
+        for k in ["skipped", "pinned", "waiting"] {
+            if step[k] == true {
+                a.push(attr(&format!("joyflow.step.{k}"), &step[k]));
+            }
+        }
+        spans.push(json!({
+            "traceId": trace_id, "spanId": hex_of(&format!("{run}/{i}"), 8), "parentSpanId": root, "name": text(&step["name"]), "kind": 1,
+            "startTimeUnixNano": nano(at), "endTimeUnixNano": nano(at + step["ms"].as_i64().unwrap_or(0)),
+            "attributes": a, "status": status(!step["error"].is_null(), &step["error"]),
+        }));
+    }
+    json!({"resourceSpans": [{
+        "resource": {"attributes": [attr("service.name", &json!("joyflow")), attr("service.version", &json!(env!("CARGO_PKG_VERSION")))]},
+        "scopeSpans": [{"scope": {"name": "joyflow", "version": env!("CARGO_PKG_VERSION")}, "spans": spans}],
+    }]})
 }
