@@ -64,6 +64,7 @@ mod receipt;
 mod sched;
 mod shelf;
 mod signed;
+mod signin;
 mod store;
 mod tables;
 mod usage;
@@ -545,7 +546,7 @@ fn real_main() -> Result<(), String> {
         "people" => {
             match args.get(1).map(|s| s.as_str()) {
                 Some("add") => {
-                    let r = people::add(&arg(2)?, args.get(3).map(|s| s.as_str()).unwrap_or("viewer"))?;
+                    let r = people::add_with(&arg(2)?, args.get(3).map(|s| s.as_str()).unwrap_or("viewer"), args.get(4).map(|s| s.as_str()).unwrap_or(""), true)?;
                     println!("{} is added as {}. Their key, shown this once:\n\n  {}\n\nThey type it into the editor when it asks, or send it as the X-Joy-Key header.", expr::text(&r["name"]), expr::text(&r["role"]), expr::text(&r["key"]));
                 }
                 Some("remove") => {
@@ -629,7 +630,7 @@ fn real_main() -> Result<(), String> {
             println!("  joyflow table [list | show NAME | csv NAME | remove NAME]   tables workflows keep rows in");
             println!("  joyflow secret [set NAME VALUE | copy NAME | remove NAME]   for {{{{ $secret.NAME }}}}");
             println!("  joyflow pack WORKFLOW [FILE] | trust | templates [ID] | plugin | share");
-            println!("  joyflow people [add NAME ROLE | remove NAME | log]   others who may use this Joy Flow, each with a key and a role");
+            println!("  joyflow people [add NAME ROLE [EMAIL] | remove NAME | log]   others who may use this Joy Flow, each with a key and a role");
             println!("  joyflow backup [FILE] [--with-runs] | restore FILE | doctor   everything in one file, back again, and a health check");
             println!("  joyflow shelf [add ADDRESS | remove ADDRESS | take ADDRESS PACKAGE | make FOLDER NAME WORKFLOW...]");
             println!("  joyflow receipt RUN [FILE] | check FILE [DATA] | id WORKFLOW | name NAME.joy | whose NAME.joy");

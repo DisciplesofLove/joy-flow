@@ -2710,3 +2710,64 @@ fn people_have_keys_and_roles_and_runs_make_traces() {
     assert!(spans[0]["endTimeUnixNano"].as_str().unwrap().parse::<u64>().unwrap() >= spans[0]["startTimeUnixNano"].as_str().unwrap().parse::<u64>().unwrap());
     assert!(!t.to_string().contains("SECRET"));
 }
+
+#[test]
+fn a_workflow_can_be_for_some_people_only_and_company_sign_in_checks_who_it_is() {
+    let _h = test_home("rights");
+    let open = wf(&[("start", "trigger.manual", json!({}))], &[]);
+    let mut kept = open.clone();
+    kept["settings"] = json!({"access": {"eve": "runner", "Vic": "editor"}});
+    let who = |name: &str, role: &str| (name.to_string(), role.to_string());
+    // Without a list, everyone acts by their own role.
+    assert_eq!(crate::people::role_for(&who("Eve", "editor"), &open).as_deref(), Some("editor"));
+    // With one: the lesser of the listed role and their own; not listed means not there at all.
+    assert_eq!(crate::people::role_for(&who("Eve", "editor"), &kept).as_deref(), Some("runner"));
+    assert_eq!(crate::people::role_for(&who("Vic", "viewer"), &kept).as_deref(), Some("viewer"));
+    assert_eq!(crate::people::role_for(&who("Rita", "editor"), &kept), None);
+    assert_eq!(crate::people::role_for(&who("Terry", "owner"), &kept).as_deref(), Some("owner"));
+    // An empty list keeps it for owners alone.
+    kept["settings"]["access"] = json!({});
+    assert_eq!(crate::people::role_for(&who("Eve", "editor"), &kept), None);
+    // Lists lose what the person may not see.
+    kept["id"] = json!("t2");
+    let a = store::save_workflow(open).unwrap();
+    let b = store::save_workflow(kept).unwrap();
+    let mut list = json!([{"id": a["id"]}, {"id": b["id"]}]);
+    crate::people::only_theirs(&who("Eve", "editor"), &mut list, "id");
+    assert_eq!(list, json!([{"id": a["id"]}]));
+
+    // Company sign-in: the answer must be from the saved service, for this program, fresh,
+    // for this very sign-in, and carry a confirmed email.
+    let now = crate::clock::now_ms() / 1000;
+    let good = json!({"iss": "https://id.example/", "aud": ["other", "joyflow"], "exp": now + 60, "nonce": "n1", "email": "Eve@Acme.test", "email_verified": true});
+    let check = |c: &Value| crate::signin::checked(c, "https://id.example", "joyflow", "n1");
+    assert_eq!(check(&good).unwrap().0, "eve@acme.test");
+    let mut bad = |k: &str, v: Value| {
+        let mut c = good.clone();
+        c[k] = v;
+        check(&c).is_err()
+    };
+    assert!(bad("iss", json!("https://evil.example")) && bad("aud", json!("other")) && bad("exp", json!(now - 5)) && bad("nonce", json!("n2")) && bad("email", json!("")) && bad("email_verified", json!(false)));
+    // Only https services, a secret that is never shown back, and no owners by domain.
+    assert!(crate::signin::set(&json!({"issuer": "http://id.example", "client_id": "joyflow"})).is_err());
+    assert!(crate::signin::set(&json!({"issuer": "http://127.0.0.1.evil.example", "client_id": "joyflow"})).is_err());
+    assert!(crate::signin::set(&json!({"issuer": "https://id.example", "client_id": "joyflow", "role": "owner"})).is_err());
+    let shown = crate::signin::set(&json!({"issuer": "https://id.example/", "client_id": "joyflow", "client_secret": "hush", "domain": "@Acme.test", "role": "runner"})).unwrap();
+    assert!(shown["has_secret"] == true && shown["domain"] == "acme.test" && !shown.to_string().contains("hush"));
+    // An email on the list is that person; one from the domain is let in with the domain's role; others are not.
+    crate::people::add("Terry", "owner").unwrap();
+    crate::people::add_with("Eve", "editor", "eve@acme.test", true).unwrap();
+    assert_eq!(crate::signin::person_for("eve@acme.test").unwrap(), "Eve");
+    assert_eq!(crate::signin::person_for("new@acme.test").unwrap(), "new@acme.test");
+    assert!(crate::people::list().iter().any(|p| p["name"] == "new@acme.test" && p["role"] == "runner" && p["key_sha256"].is_null()));
+    assert!(crate::signin::person_for("eve@acme.test.evil.example").is_err());
+    // A session key stands for the person until they are removed.
+    let key = crate::signin::session("Eve").unwrap();
+    let mut headers = std::collections::HashMap::new();
+    headers.insert("x-joy-key".to_string(), key.clone());
+    let req = crate::http::Req { method: "GET".into(), path: "/api/me".into(), query: Default::default(), headers, body: Vec::new() };
+    assert_eq!(crate::people::who(&req, false).unwrap(), ("Eve".to_string(), "editor".to_string()));
+    assert!(!std::fs::read_to_string(store::home().join("sessions.json")).unwrap().contains(&key));
+    crate::people::remove("Eve").unwrap();
+    assert_eq!(crate::people::who(&req, false).unwrap_err().0, 401);
+}
